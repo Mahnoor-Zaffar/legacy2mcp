@@ -131,6 +131,76 @@ def test_cli_task_and_job_entry_points():
     ]
 
 
+def test_argparse_subcommand_entry_points():
+    result = _analyze("tool/cli.py", """
+        import argparse
+        from tool import commands
+        from tool.db import migrate
+
+        STATS = "stats"
+
+        def run(args): ...
+        def show(args): ...
+        def stats(args): ...
+
+        def main():
+            parser = argparse.ArgumentParser()
+            parser.set_defaults(func=show)
+            sub = parser.add_subparsers(dest="command")
+
+            p = sub.add_parser("run", aliases=["r"])
+            p.set_defaults(func=run, verbose=False)
+            p = sub.add_parser("show")
+            p.set_defaults(handler=show)
+
+            sub.add_parser("sync").set_defaults(func=commands.sync)
+            sub.add_parser("stats").set_defaults(command=STATS, func=stats)
+
+            db = sub.add_parser("db")
+            db_sub = db.add_subparsers()
+            db_sub.add_parser("migrate").set_defaults(func=migrate)
+
+            sub.add_parser("version").set_defaults(verbose=True)
+            args = parser.parse_args()
+            args.func(args)
+    """)
+    assert [(e.name, e.framework, e.handler) for e in result.entry_points] == [
+        ("cli run", "argparse", "tool/cli.py::run"),
+        ("cli show", "argparse", "tool/cli.py::show"),
+        ("cli sync", "argparse", "tool.commands.sync"),
+        ("cli stats", "argparse", "tool/cli.py::stats"),
+        ("cli db migrate", "argparse", "tool.db.migrate"),
+    ]
+
+
+def test_argparse_subcommands_in_helpers_and_classes():
+    result = _analyze("tool/cli.py", """
+        def migrate(args): ...
+        def adduser(args): ...
+        def fmt_json(args): ...
+
+        def add_db(root):
+            sub = root.add_parser("db").add_subparsers()
+            sub.add_parser("migrate").set_defaults(func=migrate)
+
+        def add_user(sub):
+            sub.add_parser("adduser").set_defaults(formatter=fmt_json, func=adduser)
+            for fn in HANDLERS:
+                sub.add_parser("dynamic").set_defaults(func=fn)
+
+        class App:
+            def build(self, sub):
+                sub.add_parser("serve").set_defaults(func=self.serve)
+
+            def serve(self, args): ...
+    """)
+    assert [(e.name, e.handler) for e in result.entry_points] == [
+        ("cli db migrate", "tool/cli.py::migrate"),
+        ("cli adduser", "tool/cli.py::adduser"),
+        ("cli serve", "tool/cli.py::App.serve"),
+    ]
+
+
 def test_django_urls_emit_any_routes_and_mounts():
     result = _analyze("site/urls.py", """
         from django.urls import include, path, re_path

@@ -165,7 +165,7 @@ See a [sample report from a real open-source app](docs/sample-report/).
 
 ## Supported frameworks
 
-- **Python:** Flask, FastAPI, Django, click/typer, Celery, APScheduler
+- **Python:** Flask, FastAPI, Django, click/typer, argparse, Celery, APScheduler
 - **JavaScript / TypeScript:** Express, Next.js API routes, commander,
   node-cron, BullMQ, amqplib, kafkajs
 

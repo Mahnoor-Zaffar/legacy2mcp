@@ -22,7 +22,7 @@ A sample report generated from a public open-source app is in
 | | Python (stdlib `ast`) | JavaScript / TypeScript (tree-sitter) |
 |---|---|---|
 | HTTP routes | Flask (incl. blueprints), FastAPI (incl. `APIRouter`), Django URLconfs (`include()`, class-based views) | Express (`app.get`, `router.route().get()`, `app.use()` mounts), Next.js pages router and app router |
-| Other entry points | click / typer commands, Django management commands, Celery tasks, APScheduler and `schedule` jobs, pika consumers | commander commands, node-cron / node-schedule jobs, BullMQ workers, amqplib and kafkajs consumers |
+| Other entry points | click / typer commands, argparse sub-commands, Django management commands, Celery tasks, APScheduler and `schedule` jobs, pika consumers | commander commands, node-cron / node-schedule jobs, BullMQ workers, amqplib and kafkajs consumers |
 | Side effects | SQLAlchemy, Django ORM, raw SQL (table names), PyMongo, `requests`/`httpx`/`aiohttp`, Stripe/Braintree, `smtplib`/Django mail/SendGrid, Celery/RQ queues, file writes, auth (`login_user`, `set_password`, JWT) | Prisma, Mongoose/Sequelize/TypeORM, raw SQL, `fetch`/axios, Stripe, nodemailer/Resend/SendGrid, BullMQ/amqplib/SQS, `fs` writes, jwt/bcrypt |
 | Inputs | signature params, `request.args`/`request.form`/`request.GET`/`request.POST` | `req.body`/`req.query`/`req.params`, destructuring, `await request.json()`, `searchParams.get()` |
 

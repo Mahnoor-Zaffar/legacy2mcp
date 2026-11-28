@@ -6,7 +6,8 @@ Per file it extracts imports (alias -> fully qualified name), functions and
 methods with their call sites, classes, side effects at each call site
 (database, outbound HTTP, email, payment, queue, file, auth), and entry
 points: Flask/FastAPI route decorators, Django URLconfs, click/typer
-commands, Celery tasks, APScheduler jobs and Django management commands.
+commands, argparse sub-commands, Celery tasks, APScheduler jobs and Django
+management commands.
 
 Static analysis is best effort. A call through a variable whose type isn't
 visible locally (`client.get(...)` where `client` came from elsewhere) is
@@ -56,6 +57,8 @@ _REQUEST_CONTAINERS = {
     "request.args": "query", "request.GET": "query", "request.query_params": "query",
     "request.form": "form", "request.POST": "form", "request.data": "body",
 }
+# set_defaults(<key>=handler) keys that name the function a sub-command dispatches to.
+_ARGPARSE_HANDLER_KWARGS = {"func", "handler", "callback", "command", "cmd"}
 _DB_RECEIVER_HINT = re.compile(r"(cursor|conn|connection|session|db|engine)", re.IGNORECASE)
 
 
@@ -603,6 +606,94 @@ class PythonAnalyzer:
                             eps.append(EntryPoint(kind="message_handler", framework="pika",
                                                   handler=imports.qualify(target) if target in imports.map else f"{rel}::{target}",
                                                   file=rel, line=node.lineno, name=f"consumer {target.split('.')[-1]}"))
+        eps.extend(self._argparse_entry_points(tree, rel, imports))
+        return eps
+
+    @staticmethod
+    def _argparse_entry_points(tree: ast.Module, rel: str, imports: _Imports) -> list[EntryPoint]:
+        """argparse sub-commands: `sub.add_parser("run")` plus `.set_defaults(func=handler)`
+        on it, chained or through a variable. Nested sub-commands keep their
+        full path ("cli db migrate")."""
+        parsers: dict[str, list[str]] = {}  # variable -> command path of a sub-command parser
+        groups: dict[str, list[str]] = {}  # variable -> command path an add_subparsers() hangs off
+        local_defs = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+
+        def receiver(node: ast.AST | None, method: str) -> ast.expr | None:
+            """The `x` of an `x.<method>(...)` call."""
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == method:
+                return node.func.value
+            return None
+
+        def parser_path(node: ast.AST) -> list[str] | None:
+            if isinstance(node, ast.Call) and (group := receiver(node, "add_parser")) is not None:
+                name = _str_const(node.args[0]) if node.args else next(
+                    (_str_const(kw.value) for kw in node.keywords if kw.arg == "name"), None)
+                return group_path(group) + [name] if name else None
+            return parsers.get(dotted(node) or "")
+
+        def group_path(node: ast.AST) -> list[str]:
+            if (parser := receiver(node, "add_subparsers")) is not None:
+                return parser_path(parser) or []
+            return groups.get(dotted(node) or "", [])
+
+        def handler(target: str, line: int) -> str | None:
+            """Only names that point at a real function; a loop variable or a
+            parameter (`func=fn`) would otherwise become a handler that doesn't exist."""
+            head, _, attr = target.partition(".")
+            if head in imports.map:
+                return imports.qualify(target)
+            if not attr:
+                return f"{rel}::{target}" if target in local_defs else None
+            if head in {"self", "cls"} and "." not in attr:
+                owner = [c for c in classes if c.lineno <= line <= (c.end_lineno or c.lineno)]
+                return f"{rel}::{owner[-1].name}.{attr}" if owner else None
+            return f"{rel}::{target}" if head in {c.name for c in classes} else None
+
+        eps: list[EntryPoint] = []
+        # Source order matters: the usual `p = sub.add_parser("a"); p.set_defaults(...)`
+        # reuses `p` for the next sub-command, so each set_defaults must see the
+        # binding in force at that line, not the last one in the file.
+        scoped = (ast.Assign, ast.AnnAssign, ast.Call, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        nodes = [n for n in ast.walk(tree) if isinstance(n, scoped)]
+        for node in sorted(nodes, key=lambda n: (n.lineno, n.col_offset)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                # A parameter is a new binding: `def register(sub)` must not
+                # inherit some other function's `sub`.
+                a = node.args
+                for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
+                    if arg is not None:
+                        parsers.pop(arg.arg, None)
+                        groups.pop(arg.arg, None)
+                continue
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                group = group_path(node.value) if receiver(node.value, "add_subparsers") is not None else None
+                path = parser_path(node.value) if receiver(node.value, "add_parser") is not None else None
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    key = dotted(target)
+                    if not key or "[]" in key:
+                        continue
+                    parsers.pop(key, None)
+                    groups.pop(key, None)
+                    if group is not None:
+                        groups[key] = group
+                    elif path:
+                        parsers[key] = path
+                continue
+            if not isinstance(node, ast.Call) or (parser := receiver(node, "set_defaults")) is None:
+                continue
+            path = parser_path(parser)
+            if not path:
+                continue  # the top-level parser's defaults, or a receiver we can't trace
+            for kw in node.keywords:
+                if kw.arg not in _ARGPARSE_HANDLER_KWARGS or not isinstance(kw.value, (ast.Name, ast.Attribute)):
+                    continue
+                target = dotted(kw.value)
+                ref = handler(target, node.lineno) if target else None
+                if ref:
+                    eps.append(EntryPoint(kind="cli_command", framework="argparse", handler=ref,
+                                          file=rel, line=node.lineno, name="cli " + " ".join(path)))
+                    break
         return eps
 
     def _django_urls(self, tree, rel, imports) -> tuple[list[EntryPoint], list[Mount]]:
