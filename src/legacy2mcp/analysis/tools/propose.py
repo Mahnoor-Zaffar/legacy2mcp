@@ -107,10 +107,13 @@ def propose_tools(analysis: Analysis) -> list[ToolProposal]:
         if flow.entry_kind != "http_route":
             continue
         entry = entries.get(flow.entry_name + "|" + flow.handler)
-        exposable = flow.method in _EXPOSABLE_METHODS and bool(flow.path)
+        concrete_path = bool(flow.path) and "<" not in (flow.path or "")
+        exposable = flow.method in _EXPOSABLE_METHODS and concrete_path
         safe = flow.risk == rules.READ_ONLY
         notes = []
-        if not exposable:
+        if flow.path and "<" in flow.path:
+            notes.append("servlet URL mapping not found; set the real path before exposing")
+        if not exposable and not (flow.path and "<" in flow.path):
             notes.append(f"method {flow.method or '?'} isn't concrete; `generate` can't wire it without review")
         if flow.authenticated is False and not safe:
             notes.append("no authentication detected on this write")

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`legacy2mcp analyze` reads Java** via `tree-sitter-java`. It detects
+  Spring Boot (`@RestController`, `@RequestMapping`, `@GetMapping`/...,
+  `@PreAuthorize`/`@Secured`, `@Async`), Java Servlets (`@WebServlet` and
+  `WEB-INF/web.xml` mappings), and JAX-RS (`@Path`, `@GET`/`@POST`/...)
+  entry points, resolves typed receiver calls across classes, and classifies
+  Spring Data JPA, `JdbcTemplate`, `EntityManager`, raw SQL,
+  `RestTemplate`/`WebClient`, `JavaMailSender`, Stripe/PayPal,
+  Kafka/JMS/RabbitMQ, `Files`, and `PasswordEncoder` side effects.
+
 ### Changed
 
 - `--html-file`: operation descriptions name the saved file without its directory (`Discovered from a <form> in page.html.`), so a local path no longer appears in each tool's description. The `# Source:` header still records the path as you passed it, like `--openapi-file`. Follow-up to #46.
