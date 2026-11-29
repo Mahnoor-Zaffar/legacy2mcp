@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Spring Data JPA, `JdbcTemplate`, `EntityManager`, raw SQL,
   `RestTemplate`/`WebClient`, `JavaMailSender`, Stripe/PayPal,
   Kafka/JMS/RabbitMQ, `Files`, and `PasswordEncoder` side effects.
+- **`analyze` finds argparse sub-commands**: each `add_parser("name")`
+  whose `set_defaults(func=handler)` names a handler becomes a CLI entry
+  point (`cli name`, or `cli db migrate` for nested sub-commands), so a
+  tool built on plain argparse no longer reports zero entry points.
 
 ### Changed
 
