@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `RestTemplate`/`WebClient`, `JavaMailSender`, Stripe/PayPal,
   Kafka/JMS/RabbitMQ, `Files`, and `PasswordEncoder` side effects.
 
+### Changed
+
+- `--html-file`: operation descriptions name the saved file without its directory (`Discovered from a <form> in page.html.`), so a local path no longer appears in each tool's description. The `# Source:` header still records the path as you passed it, like `--openapi-file`. Follow-up to #46.
+
 ## [0.6.1] - 2026-11-28
 
 ### Added
