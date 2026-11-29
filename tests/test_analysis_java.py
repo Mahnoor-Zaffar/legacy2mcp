@@ -460,3 +460,84 @@ def test_servlet_web_xml_and_unmapped_placeholder(tmp_path):
     assert [ep.path for ep in unmapped_res.entry_points] == ["/<unmapped:OrphanServlet>"]
 
 
+def test_unmapped_servlet_placeholder_is_not_exposable(tmp_path):
+    """An unmapped servlet placeholder path must NOT be auto-wired by generate."""
+    from legacy2mcp.analysis.pipeline import run_analysis
+    from legacy2mcp.analysis.tools.propose import propose_tools
+
+    java_dir = tmp_path / "src" / "main" / "java" / "com" / "example"
+    java_dir.mkdir(parents=True)
+    (java_dir / "OrphanServlet.java").write_text(
+        textwrap.dedent("""\
+        package com.example;
+        import javax.servlet.http.HttpServlet;
+        import javax.servlet.http.HttpServletRequest;
+        import javax.servlet.http.HttpServletResponse;
+        public class OrphanServlet extends HttpServlet {
+            protected void doGet(HttpServletRequest req, HttpServletResponse resp) {}
+        }
+        """),
+        encoding="utf-8",
+    )
+    analysis = run_analysis(tmp_path)
+    tools = propose_tools(analysis)
+    orphan_tools = [t for t in tools if "OrphanServlet" in (t.path or "")]
+    assert orphan_tools, "expected at least one tool proposal for the orphan servlet"
+    for t in orphan_tools:
+        assert not t.exposable, "placeholder path must not be exposable"
+        assert not t.include, "placeholder path must not be auto-included"
+        assert any("servlet URL mapping not found" in n for n in t.notes), (
+            "expected note about missing servlet URL mapping"
+        )
+
+
+def test_web_xml_walk_bounded_to_scan_root(tmp_path):
+    """web.xml above the scan root must NOT be found."""
+    # Place a web.xml *above* the directory that will be scanned.
+    outer_web_xml = tmp_path / "WEB-INF" / "web.xml"
+    outer_web_xml.parent.mkdir(parents=True)
+    outer_web_xml.write_text(
+        """\
+<web-app>
+    <servlet>
+        <servlet-name>HiddenServlet</servlet-name>
+        <servlet-class>com.example.HiddenServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>HiddenServlet</servlet-name>
+        <url-pattern>/hidden</url-pattern>
+    </servlet-mapping>
+</web-app>""",
+        encoding="utf-8",
+    )
+    # The actual scan root is a subdirectory.
+    scan_dir = tmp_path / "app"
+    java_dir = scan_dir / "src" / "main" / "java" / "com" / "example"
+    java_dir.mkdir(parents=True)
+    (java_dir / "HiddenServlet.java").write_text(
+        textwrap.dedent("""\
+        package com.example;
+        import javax.servlet.http.HttpServlet;
+        import javax.servlet.http.HttpServletRequest;
+        import javax.servlet.http.HttpServletResponse;
+        public class HiddenServlet extends HttpServlet {
+            protected void doGet(HttpServletRequest req, HttpServletResponse resp) {}
+        }
+        """),
+        encoding="utf-8",
+    )
+    # The source file's path and rel must be derived from scan_dir.
+    source_path = java_dir / "HiddenServlet.java"
+    rel = "src/main/java/com/example/HiddenServlet.java"
+    # Derive scan root the same way the analyzer does.
+    scan_root = source_path.parents[len(rel.split("/")) - 1]
+    assert scan_root == scan_dir  # sanity check
+
+    from legacy2mcp.analysis.analyzers.java import _servlet_paths_from_web_xml
+
+    paths = _servlet_paths_from_web_xml(source_path, "HiddenServlet", "com.example", scan_root)
+    assert paths == [], (
+        "web.xml above the scan root must not be read; got: " + str(paths)
+    )
+
+

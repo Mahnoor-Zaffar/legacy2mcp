@@ -282,11 +282,23 @@ def _resolve_type_fqn(
     return base
 
 
-def _servlet_paths_from_web_xml(source_path: Path, class_name: str, package_name: str) -> list[str]:
-    """Look for WEB-INF/web.xml near the source file and extract <url-pattern> for this servlet."""
+def _servlet_paths_from_web_xml(
+    source_path: Path, class_name: str, package_name: str, scan_root: Path | None = None
+) -> list[str]:
+    """Look for WEB-INF/web.xml near the source file and extract <url-pattern> for this servlet.
+
+    The walk is bounded to *scan_root* (the directory that was analysed) so the
+    function never reads a web.xml that lives above the scanned repository.
+    """
     fqn = f"{package_name}.{class_name}" if package_name else class_name
     candidates: list[Path] = []
     for parent in list(source_path.parents)[:6]:
+        # Never walk above the scan root.
+        if scan_root is not None:
+            try:
+                parent.relative_to(scan_root)
+            except ValueError:
+                break
         for sub in ("WEB-INF/web.xml", "src/main/webapp/WEB-INF/web.xml", "WebContent/WEB-INF/web.xml"):
             p = parent / sub
             if p.is_file():
@@ -514,7 +526,14 @@ class JavaAnalyzer:
             elif patterns:
                 servlet_paths.append(str(patterns))
         elif is_servlet:
-            servlet_paths.extend(_servlet_paths_from_web_xml(source.path, class_name, package_name))
+            # Derive the scan root from path minus rel so the web.xml walk stays inside the repo.
+            try:
+                scan_root: Path | None = source.path.parents[len(source.rel.split("/")) - 1]
+            except IndexError:
+                scan_root = None
+            servlet_paths.extend(
+                _servlet_paths_from_web_xml(source.path, class_name, package_name, scan_root)
+            )
 
         # Collect class-level field & constructor parameter types: var_name -> type_text
         class_var_types: dict[str, str] = {}
