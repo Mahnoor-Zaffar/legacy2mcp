@@ -554,7 +554,9 @@ class PythonAnalyzer:
             # click / typer
             if attr == "command" and any(t.startswith(("click", "typer")) for t in imports.map.values()):
                 fw = "typer" if any(t.startswith("typer") for t in imports.map.values()) else "click"
-                cmd = (_str_const(call.args[0]) if call and call.args else None) or func.name.replace("_", "-")
+                pos = call.args[0] if call and call.args else None
+                kw = next((k.value for k in call.keywords if k.arg == "name"), None) if call else None
+                cmd = _str_const(pos) or _str_const(kw) or func.name.replace("_", "-")
                 eps.append(
                     EntryPoint(kind="cli_command", framework=fw, handler=handler, file=rel, line=func.lineno,
                                name=f"cli {cmd}", params=params)

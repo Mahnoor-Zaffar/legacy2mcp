@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `App.serve` when the class defines it above that line, not to a
   top-level `serve`. A bare name that only matches a method elsewhere no
   longer becomes a handler that doesn't exist.
+- **`analyze` reads `name=` on click and typer commands**: a command
+  declared as `@cli.command(name="scan")` is now reported as `cli scan`
+  instead of being named after its function (`cli scan-command`).
 
 ## [0.7.0] - 2026-11-29
 
