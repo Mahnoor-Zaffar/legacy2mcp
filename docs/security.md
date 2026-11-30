@@ -167,8 +167,9 @@ load -- only what's in the page's static HTML.
    ...) at discovery time. An adapter only exposes those tools if you
    set `allow_write_operations: true` on it explicitly. This is a
    heuristic, not a guarantee -- see "What this does NOT do" below.
-3. **Every call is audit-logged.** Tool name, arguments, identity (if
-   available), timestamp, and success/failure are written as one JSON
+3. **Every call is audit-logged.** Tool name, arguments, identity (the
+   caller's role when `authorization` sets one, else `"unknown"`),
+   timestamp, and success/failure are written as one JSON
    line per event to the path in `security.audit.path`. Good enough to
    answer "who called what, with what arguments, and did it succeed"
    during an incident review.
@@ -190,27 +191,51 @@ call the tools, so:
   `Origin` isn't local is refused (`421`), so a web page in the user's
   browser can't reach the server through a rebound domain name.
 - **Beyond localhost, a bearer token is required.** A config with
-  `transport: http`, a non-loopback `host` (such as `0.0.0.0`) and no
-  `server.token_env` fails to load, and `run` refuses to start if the
-  variable `token_env` names is unset. The token is read from that
-  variable only, never written to the config. Every HTTP request must
-  carry `Authorization: Bearer <token>`, compared in constant time;
-  anything else gets `401`.
+  `transport: http`, a non-loopback `host` (such as `0.0.0.0`) and
+  neither `server.token_env` nor `authorization.roles` fails to load,
+  and `run` refuses to start if a token variable is unset. Tokens are
+  read from those variables only, never written to the config. Every
+  HTTP request must carry `Authorization: Bearer <token>`, compared in
+  constant time against every accepted token; anything else gets `401`.
 - **On localhost the token is optional**, the same trust as a stdio
   caller: `run` warns that any process on the machine can call the
   tools. Set `token_env` there too if other users share the machine.
-- **One token is one caller.** The audit log records HTTP calls exactly
-  as stdio calls, with no per-caller identity. Serve it over TLS (a
-  reverse proxy) when the token crosses a network.
+- **A token names a role.** With `authorization.roles`, each role has its
+  own token, and the audit log records which role made each call
+  (`"http:reader"`). `server.token_env`'s token keeps working next to
+  them and is logged as `"http:server.token_env"`; with no roles it is
+  logged as `"unknown"`, as before. Serve it over TLS (a reverse proxy)
+  when a token crosses a network.
+
+## Tool authorization
+
+An adapter's `authorization` block can hide some of its tools with
+allow/deny glob patterns (see
+[configuration](configuration.md#authorization)):
+
+- **It only narrows.** Patterns are applied to the tools the adapter
+  discovered, so the write gate (`allow_write_operations`), the
+  operation filters and the DB/REST `write` flags stay the ceiling. A
+  pattern can never expose a write tool that the gate hid.
+- **Deny wins** over allow.
+- **A hidden tool looks like a missing one.** It is left out of
+  `tools/list` and `describe_capabilities`, and calling it answers
+  `Unknown tool`, word for word the error for a tool that doesn't exist,
+  so a caller can't learn it is there.
+- **The caller's role is recorded, not yet used to filter.** Over stdio
+  it is `authorization.stdio_role`, over HTTP the role whose token the
+  request carried. It is resolved per request from that request, never
+  from a global. The patterns apply to every caller alike; per-role
+  patterns are planned.
 
 ## What this does NOT do (yet)
 
-- **No per-caller authentication or authorization on the MCP server
-  itself.** Over stdio, anything that can spawn the server can call any
-  exposed tool; over HTTP, anything with the one shared bearer token can
-  (see [the HTTP transport](#the-http-transport)). If you need per-caller
-  identity and role-based tool access, that's still [planned](roadmap.md)
-  and not implemented -- don't expose the server to untrusted callers.
+- **No per-role tool access.** Roles identify callers in the audit log,
+  and every role sees the same tools. Patterns that differ by role,
+  attribute-based rules, OAuth/JWT principals and per-role rate limits
+  are [planned](roadmap.md). Over stdio, anything that can spawn the
+  server can call any tool the patterns leave; over HTTP, anything with
+  any accepted token can. Don't expose the server to untrusted callers.
 - **The write-operation filter is a name heuristic, not semantic
   analysis.** A WSDL operation named `ProcessRecord` that actually
   deletes data would not be caught by the `_looks_like_write()` check.

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -271,11 +272,44 @@ class RestAdapterSettings(BaseModel):
     endpoints: list[RestEndpointSettings] = Field(default_factory=list)
 
 
+class AdapterAuthorizationConfig(BaseModel):
+    """`adapters[].authorization`: glob patterns over this adapter's tool
+    names, written without the `<adapter_id>_` prefix. They are applied to
+    what `discover_tools()` returned, so they only ever narrow it: the
+    write gates and operation filters stay the ceiling."""
+
+    model_config = {"extra": "forbid"}
+
+    # None = every discovered tool passes this step; [] = none does.
+    allowed_tool_patterns: list[str] | None = None
+    # Deny wins over allow.
+    denied_tool_patterns: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_role_patterns_yet(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "roles" in data:
+            raise ValueError(
+                "per-role tool patterns (authorization.roles on an adapter) are not supported yet; "
+                "use allowed_tool_patterns / denied_tool_patterns"
+            )
+        return data
+
+    @field_validator("allowed_tool_patterns", "denied_tool_patterns")
+    @classmethod
+    def _non_empty_patterns(cls, patterns: list[str] | None) -> list[str] | None:
+        for pattern in patterns or []:
+            if not pattern.strip():
+                raise ValueError("a tool pattern must not be empty")
+        return patterns
+
+
 class AdapterConfig(BaseModel):
     id: str
     type: Literal["soap", "db", "rest", "queue"]
     enabled: bool = True
     config: dict[str, Any] = Field(default_factory=dict)
+    authorization: AdapterAuthorizationConfig | None = None
 
     def soap_settings(self) -> SoapAdapterSettings:
         if self.type != "soap":
@@ -306,7 +340,8 @@ class ServerConfig(BaseModel):
     name: str = "legacy2mcp"
     transport: Literal["stdio", "http"] = "stdio"
     # The HTTP transport's address. Localhost by default: listening beyond the
-    # local machine is a choice, and needs token_env (see _http_needs_a_token).
+    # local machine is a choice, and needs a token (see
+    # Legacy2McpConfig._http_needs_a_token).
     host: str = "127.0.0.1"
     port: int = 8000
     path: str = "/mcp"
@@ -315,14 +350,7 @@ class ServerConfig(BaseModel):
     token_env: str | None = None
 
     @model_validator(mode="after")
-    def _http_needs_a_token(self) -> "ServerConfig":
-        from legacy2mcp.http_auth import is_loopback
-
-        if self.transport == "http" and not is_loopback(self.host) and not self.token_env:
-            raise ValueError(
-                f"server.host '{self.host}' is reachable from other machines: set server.token_env to the "
-                f"environment variable holding a bearer token, or use host 127.0.0.1"
-            )
+    def _path_is_absolute(self) -> "ServerConfig":
         if not self.path.startswith("/"):
             raise ValueError(f"server.path must start with '/': '{self.path}'")
         return self
@@ -339,10 +367,105 @@ class ServerConfig(BaseModel):
         return token
 
 
+# What the audit log calls a caller that sent server.token_env's token, once
+# authorization.roles is set (with no roles it stays "unknown", as before).
+# Not a valid role name, so it can't collide with one.
+LEGACY_TOKEN_LABEL = "server.token_env"
+_ROLE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+class RoleConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    # The environment variable holding this role's bearer token.
+    token_env: str
+
+
+class AuthorizationConfig(BaseModel):
+    """The top-level `authorization` block: who the caller is. Over stdio the
+    role is `stdio_role`; over HTTP it is the role whose token the request
+    carried."""
+
+    model_config = {"extra": "forbid"}
+
+    stdio_role: str | None = None
+    roles: dict[str, RoleConfig] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_roles(self) -> "AuthorizationConfig":
+        for name in self.roles:
+            if not _ROLE_NAME.match(name):
+                raise ValueError(f"role name '{name}' may only use letters, digits, '_' and '-'")
+        if self.stdio_role is not None:
+            if not _ROLE_NAME.match(self.stdio_role):
+                raise ValueError(
+                    f"stdio_role '{self.stdio_role}' may only use letters, digits, '_' and '-'"
+                )
+            if self.roles and self.stdio_role not in self.roles:
+                raise ValueError(
+                    f"stdio_role '{self.stdio_role}' is not one of authorization.roles "
+                    f"({', '.join(sorted(self.roles))})"
+                )
+        seen: dict[str, str] = {}
+        for name, role in self.roles.items():
+            if role.token_env in seen:
+                raise ValueError(
+                    f"roles '{seen[role.token_env]}' and '{name}' use the same token_env "
+                    f"'{role.token_env}'; each role needs its own token"
+                )
+            seen[role.token_env] = name
+        return self
+
+
 class Legacy2McpConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
+    authorization: AuthorizationConfig = Field(default_factory=AuthorizationConfig)
     adapters: list[AdapterConfig] = Field(default_factory=list)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+
+    @model_validator(mode="after")
+    def _http_needs_a_token(self) -> "Legacy2McpConfig":
+        from legacy2mcp.http_auth import is_loopback
+
+        server = self.server
+        has_token = bool(server.token_env or self.authorization.roles)
+        if server.transport == "http" and not is_loopback(server.host) and not has_token:
+            raise ValueError(
+                f"server.host '{server.host}' is reachable from other machines: set server.token_env "
+                f"(or authorization.roles) to the environment variable holding a bearer token, "
+                f"or use host 127.0.0.1"
+            )
+        return self
+
+    def http_tokens(self) -> dict[str, str | None]:
+        """Every bearer token the HTTP transport accepts, mapped to the label
+        the audit log records for its caller: the role name for a role's
+        token, and for server.token_env's token LEGACY_TOKEN_LABEL when roles
+        are set, else None (an anonymous caller, as before roles existed).
+        Empty when no token is configured. Raises ConfigError for an unset
+        variable or two entries sharing one token."""
+        named: list[tuple[str, str, str | None]] = []
+        legacy = self.server.http_token()
+        if legacy is not None:
+            label = LEGACY_TOKEN_LABEL if self.authorization.roles else None
+            named.append(("server.token_env", legacy, label))
+        for name, role in self.authorization.roles.items():
+            token = os.environ.get(role.token_env, "").strip()
+            if not token:
+                raise ConfigError(
+                    f"Environment variable '{role.token_env}' is not set "
+                    f"(authorization.roles.{name}.token_env: that role's HTTP bearer token)."
+                )
+            named.append((f"authorization.roles.{name}", token, name))
+
+        tokens: dict[str, str | None] = {}
+        owner: dict[str, str] = {}
+        for where, token, label in named:
+            if token in tokens:
+                raise ConfigError(f"{owner[token]} and {where} hold the same token; each needs its own")
+            tokens[token] = label
+            owner[token] = where
+        return tokens
 
     @field_validator("adapters")
     @classmethod

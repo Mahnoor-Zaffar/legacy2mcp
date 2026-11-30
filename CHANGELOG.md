@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Tool authorization patterns** (#17): an adapter's new `authorization`
+  block takes `allowed_tool_patterns` and `denied_tool_patterns`, globs over
+  its tool names without the `<adapter_id>_` prefix. Deny wins. They apply
+  after discovery, so `allow_write_operations` and the operation filters
+  stay the ceiling. A hidden tool is left out of `tools/list` and
+  `describe_capabilities` and answers `Unknown tool`.
+- **Caller roles** (#17): a top-level `authorization` block with
+  `stdio_role` and per-role HTTP bearer tokens (`roles.<name>.token_env`).
+  The role is recorded in every audit line (`"stdio:operator"`,
+  `"http:reader"`). `server.token_env` keeps working alongside role tokens.
 - **The `db` adapter calls stored procedures (Postgres)**: each entry under a
   new `procedures:` list becomes a `proc_<name>` tool. Parameters and their
   `IN`/`OUT`/`INOUT` modes come from the live catalog; `IN`/`INOUT` values
@@ -16,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   one object, and a function's result set as rows. Every procedure counts
   as a write unless marked `read_only: true`, which runs it in a read-only
   transaction. SQL Server and Oracle are follow-ups (#10).
+
+### Changed
+
+- The check that a non-loopback HTTP host has a token moved from
+  `ServerConfig` to `Legacy2McpConfig`, so `authorization.roles` tokens
+  satisfy it too.
 
 ### Fixed
 

@@ -36,8 +36,15 @@
   real-world mileage -- see `docs/security.md`.
 - **OAuth for the HTTP transport**, for per-caller identity instead of
   one shared bearer token. (planned, not implemented)
-- Fine-grained authorization: map an identity's role or attributes to
-  an allowed tool-name pattern (`select_*`, `get_*`, etc.). (planned)
+- Fine-grained authorization (#17):
+  - ✅ Per-adapter `allowed_tool_patterns` / `denied_tool_patterns`
+    (`select_*`, `get_*`, ...), applied after discovery so the write gate
+    stays the ceiling; a hidden tool answers `Unknown tool`.
+  - ✅ Caller roles: `authorization.stdio_role` over stdio, one bearer
+    token per role over HTTP, and the role in every audit line.
+  - Per-role tool patterns. (planned, next)
+  - Attribute-based rules, OAuth/JWT principals, per-role rate limits.
+    (planned)
 - OAuth2 auth for SOAP endpoints (basic auth only today). (planned)
 
 ## v0.2.x -- REST adapter + `legacy2mcp init`

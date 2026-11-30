@@ -137,13 +137,15 @@ def test_a_request_naming_another_host_is_refused_on_localhost():
 
 
 def test_listening_beyond_localhost_needs_a_token_env():
+    # Checked on the whole config, since authorization.roles tokens count too.
     with pytest.raises(ValidationError, match="reachable from other machines: set server.token_env"):
-        ServerConfig(transport="http", host="0.0.0.0")
+        Legacy2McpConfig(server=ServerConfig(transport="http", host="0.0.0.0"))
 
-    assert ServerConfig(transport="http", host="0.0.0.0", token_env="T").token_env == "T"
+    remote = Legacy2McpConfig(server=ServerConfig(transport="http", host="0.0.0.0", token_env="T"))
+    assert remote.server.token_env == "T"
     assert ServerConfig(transport="http").host == "127.0.0.1"
     # stdio never listens, so its host is irrelevant
-    assert ServerConfig(transport="stdio", host="0.0.0.0").transport == "stdio"
+    assert Legacy2McpConfig(server=ServerConfig(transport="stdio", host="0.0.0.0")).server.transport == "stdio"
 
 
 def test_the_path_must_be_absolute():

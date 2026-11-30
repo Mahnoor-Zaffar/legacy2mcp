@@ -80,7 +80,7 @@ def test_cmd_run_http_calls_run_http_and_warns_without_token(
     assert calls == {"run_http": 1, "close": 1}
     err = capsys.readouterr().err
     assert "Serving MCP over HTTP at" in err
-    assert "warning: no server.token_env is set" in err
+    assert "warning: no server.token_env" in err
 
 
 def test_cmd_run_http_missing_token_env_exits_1(

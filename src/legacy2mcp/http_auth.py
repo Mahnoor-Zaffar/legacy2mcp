@@ -4,19 +4,23 @@ The bearer-token check in front of `legacy2mcp run`'s HTTP transport.
 stdio needs no auth: the only caller is the local process that spawned the
 server. Over HTTP anything that can reach the port can call the tools, so
 a server that listens beyond the local machine must have a token
-(`server.token_env`, checked by config validation), and one on localhost
-may have one. The token comes from an environment variable and is never
-written to the config, the same way `dsn_env` keeps a database DSN out of
-it.
+(`server.token_env` or `authorization.roles`, checked by config
+validation), and one on localhost may have one. Tokens come from
+environment variables and are never written to the config, the same way
+`dsn_env` keeps a database DSN out of it.
 
-One shared token is one caller: the audit log has no per-caller identity.
+Each accepted token maps to a label: the role whose token it is, or None
+for `server.token_env`'s token when no roles are set. The middleware puts
+that label in the request's `scope["state"]`, and the tool handlers read it
+back from the HTTP request the MCP SDK hands them, so the caller's role is
+resolved per request and recorded in the audit log.
 """
 
 from __future__ import annotations
 
 import hmac
 import json
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 Scope = dict[str, Any]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -25,43 +29,77 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
+# The key in an HTTP request's scope["state"] holding the caller's label.
+ROLE_STATE_KEY = "legacy2mcp_role"
+
 
 def is_loopback(host: str) -> bool:
     return host in LOOPBACK_HOSTS
 
 
 class BearerTokenMiddleware:
-    """Answers 401 to an HTTP request without `Authorization: Bearer <token>`.
-    The comparison is constant-time. Lifespan events pass through, so the
-    MCP session manager still starts and stops with the server."""
+    """Answers 401 to an HTTP request without `Authorization: Bearer <token>`
+    for one of the accepted tokens. The token is compared against every
+    accepted token in constant time, without stopping at the first match.
+    Lifespan events pass through, so the MCP session manager still starts
+    and stops with the server.
 
-    def __init__(self, app: ASGIApp, token: str):
-        if not token:
-            raise ValueError("BearerTokenMiddleware needs a non-empty token")
+    `token` is the single shared token (`server.token_env`); `tokens` maps
+    each accepted token to its label (see `Legacy2McpConfig.http_tokens`)."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        token: str | None = None,
+        *,
+        tokens: Mapping[str, str | None] | None = None,
+    ):
+        accepted: dict[str, str | None] = dict(tokens or {})
+        if token is not None:
+            accepted.setdefault(token, None)
+        if not accepted or any(not t for t in accepted):
+            raise ValueError("BearerTokenMiddleware needs at least one token, and no empty token")
         self.app = app
-        self._token = token.encode()
+        self._tokens = [(t.encode(), label) for t, label in accepted.items()]
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and not self._authorized(scope):
-            body = json.dumps({"error": "unauthorized", "detail": "a valid bearer token is required"}).encode()
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 401,
-                    "headers": [
-                        (b"content-type", b"application/json"),
-                        (b"www-authenticate", b'Bearer realm="legacy2mcp"'),
-                        (b"content-length", str(len(body)).encode()),
-                    ],
-                }
-            )
-            await send({"type": "http.response.body", "body": body})
-            return
+        if scope["type"] == "http":
+            matched, label = self._match(scope)
+            if not matched:
+                await self._unauthorized(send)
+                return
+            # uvicorn gives each request its own copy of the lifespan state.
+            scope.setdefault("state", {})[ROLE_STATE_KEY] = label
         await self.app(scope, receive, send)
 
-    def _authorized(self, scope: Scope) -> bool:
+    def _match(self, scope: Scope) -> tuple[bool, str | None]:
+        credential = None
         for name, value in scope.get("headers", []):
             if name.lower() == b"authorization":
-                scheme, _, credential = value.partition(b" ")
-                return scheme.lower() == b"bearer" and hmac.compare_digest(credential.strip(), self._token)
-        return False
+                scheme, _, rest = value.partition(b" ")
+                if scheme.lower() == b"bearer":
+                    credential = rest.strip()
+                break
+        if credential is None:
+            return False, None
+        matched, label = False, None
+        for token, token_label in self._tokens:
+            if hmac.compare_digest(credential, token):
+                matched, label = True, token_label
+        return matched, label
+
+    @staticmethod
+    async def _unauthorized(send: Send) -> None:
+        body = json.dumps({"error": "unauthorized", "detail": "a valid bearer token is required"}).encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"www-authenticate", b'Bearer realm="legacy2mcp"'),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
