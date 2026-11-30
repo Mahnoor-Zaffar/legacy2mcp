@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`analyze` resolves a bare argparse handler in a class body**:
+  `set_defaults(func=serve)` directly inside `class App:` now maps to
+  `App.serve` when the class defines it above that line, not to a
+  top-level `serve`. A bare name that only matches a method elsewhere no
+  longer becomes a handler that doesn't exist.
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
