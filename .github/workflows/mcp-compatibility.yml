@@ -9,14 +9,21 @@ name: MCP compatibility
 # own request/response/audit-log path misbehaves.
 #
 # Uses the bundled Petstore REST demo, so this does make one real network
-# call to https://petstore3.swagger.io -- a stable public demo API, the same
-# one the README's quick start and client configs already depend on. That
-# demo has been observed returning a transient 500 on one of its endpoints
-# (/store/inventory) during development of this workflow -- a problem with
-# that public service, not with legacy2mcp. So the tools/call step only
-# requires a well-formed MCP response (legacy2mcp didn't crash) and the audit
-# log step accepts either a success or an error entry: the thing actually
-# under test is legacy2mcp's own machinery, not Swagger's demo uptime.
+# call to https://petstore3.swagger.io -- a public demo API, the same one the
+# README's quick start and client configs already depend on. That demo has
+# outages (it answers 500 for hours at a time). What's under test is
+# legacy2mcp's own machinery, not Swagger's demo uptime, so:
+#
+# - a successful call must return content, not an error, and be audit-logged
+#   as a success;
+# - a tool error passes with a warning only when the audit log shows the
+#   Petstore side failed (a 5xx answer, a timeout, a connection or DNS
+#   failure) and legacy2mcp reported it as a clean tool error. Any other
+#   error -- a crash, a 4xx, a schema or validation problem -- fails.
+#
+# Newer Inspector releases exit non-zero (code 5, "tool_is_error") when a
+# tool returns isError, instead of printing the result; both shapes are
+# handled.
 #
 # The launch command is wrapped in a shell script rather than passed to the
 # Inspector CLI directly: the Inspector's own --config flag collides by name
@@ -72,15 +79,58 @@ jobs:
           fi
 
       - name: tools/call -- a real call gets a well-formed MCP response
+        id: call
         run: |
+          set +e
           npx -y @modelcontextprotocol/inspector@latest --cli \
             bash run_demo.sh --method tools/call --tool-name petstore_find_pets_by_status \
-            --tool-arg status=available > call.json
-          cat call.json
-          jq -e '.content' call.json > /dev/null
+            --tool-arg status=available > call.json 2> call.err
+          status=$?
+          set -e
+          cat call.json; cat call.err >&2
+          if [ "$status" -eq 0 ] && jq -e '.content and (.isError != true)' call.json > /dev/null 2>&1; then
+            echo "outcome=success" >> "$GITHUB_OUTPUT"
+          elif grep -q '"tool_is_error"' call.json call.err || jq -e '.isError == true' call.json > /dev/null 2>&1; then
+            # legacy2mcp answered with a clean tool error; the next step decides
+            # from the audit log whether that was a Petstore outage.
+            echo "outcome=tool_error" >> "$GITHUB_OUTPUT"
+          else
+            echo "FAIL: no well-formed MCP response (Inspector exit code $status)"
+            exit 1
+          fi
 
       - name: Audit log recorded the call's outcome
+        env:
+          OUTCOME: ${{ steps.call.outputs.outcome }}
         run: |
           test -f legacy2mcp-audit.log
           cat legacy2mcp-audit.log
-          python3 -c "import json,sys; lines=[json.loads(l) for l in open('legacy2mcp-audit.log')]; sys.exit(0 if any(l['event'] in ('tool_call_success','tool_call_error') and l['tool']=='petstore_find_pets_by_status' for l in lines) else 1)"
+          python3 - <<'EOF'
+          import json, os, re, sys
+
+          tool = "petstore_find_pets_by_status"
+          events = [json.loads(line) for line in open("legacy2mcp-audit.log") if line.strip()]
+          calls = [e for e in events if e.get("tool") == tool and e["event"] in ("tool_call_success", "tool_call_error")]
+          if not calls:
+              sys.exit(f"FAIL: no audit entry for {tool}")
+          last = calls[-1]
+
+          if os.environ["OUTCOME"] == "success":
+              if last["event"] != "tool_call_success":
+                  sys.exit(f"FAIL: the call succeeded but was audit-logged as {last['event']}")
+              print("Call succeeded and was audit-logged.")
+              sys.exit(0)
+
+          # A tool error: acceptable only as an upstream outage of the public demo.
+          error = last.get("error", "") if last["event"] == "tool_call_error" else ""
+          outage = re.compile(
+              r"HTTP error calling .*("
+              r"\b5\d\d Server Error\b|Max retries exceeded|Connection(Error| refused| reset|Pool)"
+              r"|timed out|Timeout|NameResolution|Name or service not known|RemoteDisconnected"
+              r")"
+          )
+          if outage.search(error):
+              print(f"::warning title=Petstore demo API outage::{error} -- legacy2mcp reported it as a clean, audit-logged tool error, so this check passes; the real call was not verified this run.")
+              sys.exit(0)
+          sys.exit(f"FAIL: the tool call failed for a reason other than a Petstore outage: {error or last['event']}")
+          EOF
