@@ -25,6 +25,17 @@ this.
 5. **Row counts are capped** (`max_rows` per table/query) and enforced
    in the adapter after the query runs, as a safety cap against an
    unexpectedly huge result set -- not a pagination feature.
+6. **Stored procedures are allowlisted by name in config, and the LLM
+   never names one** (Postgres only so far). Each entry under
+   `procedures:` is a fixed `proc_<name>` tool. Its name must be a plain
+   identifier, must match exactly one routine in the live catalog (an
+   overloaded name is refused), and is quoted and schema-qualified in the
+   call. Every argument is a bound parameter, keyed by a generated
+   placeholder, never SQL text. Since the catalog can't say what a
+   procedure does, each one counts as a write and needs
+   `allow_write_operations: true` unless config marks it `read_only:
+   true`. A `read_only` call runs in a read-only transaction, so Postgres
+   refuses it if the procedure writes anyway.
 
 What it does *not* do yet: no column-level data masking (if a column
 is allowlisted, its values are returned as-is), no query timeout

@@ -62,6 +62,11 @@ adapters:
           params:
             - { name: status, type: string, required: true }
             - { name: since, type: string, required: true }
+      procedures:                   # postgres only so far
+        - name: orders_by_status    # a function: rows come back
+          read_only: true           # runs in a read-only transaction
+        - name: apply_discount      # a write: hidden unless allow_write_operations
+          schema: public
 ```
 
 ```bash
@@ -69,12 +74,36 @@ export ORDERS_DB_DSN=...
 legacy2mcp inspect --config config.yaml   # review the generated tools
 ```
 
+Each entry under `procedures:` becomes a `proc_<name>` tool for that stored procedure or
+function. Only the name is configured: its parameters, their `IN`/`OUT`/`INOUT` modes and
+whether it's a procedure or a function are read from the live catalog at startup. `IN`
+and `INOUT` parameters are the tool's arguments (required unless the parameter has a
+default), and `INOUT` and `OUT` values come back in the result:
+
+```sql
+CREATE PROCEDURE apply_discount(IN p_order_id integer, IN p_pct numeric,
+                                INOUT p_note text, OUT p_new_total numeric) ...
+```
+
+```text
+orders_proc_apply_discount({"p_order_id": 1, "p_pct": 10, "p_note": "vip"})
+-> {"p_note": "vip (-10%)", "p_new_total": "9.45"}
+```
+
+A function's result set comes back as rows, capped at `max_rows` (default 200), with its
+`OUT` (or `RETURNS TABLE`) columns as the keys. Every procedure counts as a write, since
+the catalog can't say what it does: it stays hidden unless `allow_write_operations: true`,
+or unless you mark it `read_only: true`, in which case it runs in a read-only transaction
+and the database refuses it if it writes anyway. Overloaded procedures and parameters
+with no name aren't supported yet.
+
 Columns are introspected from the live schema at startup, the same way SOAP operation
 schemas come from the WSDL -- there's nothing to hand-maintain. **There is no path from
 the LLM to arbitrary SQL, ever**: it can only call `select_<table>` / `insert_<table>` for
-tables listed under `tables:`, or a `query_<name>` tool whose SQL you wrote under
-`queries:` -- the LLM supplies only the placeholder values a query's `params` declare,
-never SQL text. A production-shaped template lives at
+tables listed under `tables:`, a `query_<name>` tool whose SQL you wrote under
+`queries:`, or a `proc_<name>` tool for a procedure listed under `procedures:` -- the LLM
+supplies only the placeholder values a query's `params` declare or a procedure's
+parameter values, never SQL text or a procedure name. A production-shaped template lives at
 [`examples/db/config.template.yaml`](../examples/db/config.template.yaml).
 
 ## Point it at your own REST API

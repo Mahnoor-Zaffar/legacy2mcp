@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **The `db` adapter calls stored procedures (Postgres)**: each entry under a
+  new `procedures:` list becomes a `proc_<name>` tool. Parameters and their
+  `IN`/`OUT`/`INOUT` modes come from the live catalog; `IN`/`INOUT` values
+  are the tool's arguments, a procedure's `OUT`/`INOUT` values come back as
+  one object, and a function's result set as rows. Every procedure counts
+  as a write unless marked `read_only: true`, which runs it in a read-only
+  transaction. SQL Server and Oracle are follow-ups (#10).
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
