@@ -1,0 +1,484 @@
+"""
+Issue #17, first part: per-adapter allow/deny tool patterns, the caller's
+role (authorization.stdio_role over stdio, a per-role bearer token over
+HTTP), and that role in every audit line.
+
+The REST adapter is used because its tools come from config alone, so no
+service has to be running; every call below goes to describe_capabilities
+or to a hidden tool, neither of which reaches the network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+import pytest
+from mcp.client.session import ClientSession
+from mcp.shared.memory import create_client_server_memory_streams
+from pydantic import ValidationError
+
+from legacy2mcp.config import (
+    LEGACY_TOKEN_LABEL,
+    AdapterConfig,
+    AuditConfig,
+    AuthorizationConfig,
+    ConfigError,
+    Legacy2McpConfig,
+    SecurityConfig,
+    ServerConfig,
+    load_config,
+)
+from legacy2mcp.http_auth import ROLE_STATE_KEY, BearerTokenMiddleware
+from legacy2mcp.security.authorization import ToolPolicy, short_tool_name
+from legacy2mcp.server import Legacy2McpApp
+from tests.test_server_http import _free_port, _post, _Running
+
+READER_TOKEN = "reader-token-placeholder-0001"
+OPERATOR_TOKEN = "operator-token-placeholder-0002"
+LEGACY_TOKEN = "shared-token-placeholder-0003"
+
+ENDPOINTS = [
+    {"name": "list_orders", "method": "GET", "path": "/orders"},
+    {
+        "name": "get_order",
+        "method": "GET",
+        "path": "/orders/{order_id}",
+        "params": [{"name": "order_id", "location": "path", "type": "integer"}],
+    },
+    {"name": "get_internal_audit", "method": "GET", "path": "/internal/audit"},
+    {"name": "create_order", "method": "POST", "path": "/orders", "write": True},
+]
+
+
+def _adapter(authorization=None, allow_writes=False, adapter_id="orders") -> AdapterConfig:
+    return AdapterConfig(
+        id=adapter_id,
+        type="rest",
+        config={
+            "base_url": "http://127.0.0.1:9",
+            "allow_write_operations": allow_writes,
+            "endpoints": ENDPOINTS,
+        },
+        authorization=authorization,
+    )
+
+
+def _config(tmp_path, adapters, server=None, authorization=None) -> Legacy2McpConfig:
+    return Legacy2McpConfig(
+        server=server or ServerConfig(name="test-authz"),
+        authorization=authorization or AuthorizationConfig(),
+        adapters=adapters,
+        security=SecurityConfig(audit=AuditConfig(enabled=True, path=str(tmp_path / "audit.log"))),
+    )
+
+
+def _tool_names(app: Legacy2McpApp) -> set[str]:
+    return set(app._tools)
+
+
+def _audit(tmp_path) -> list[dict]:
+    path = tmp_path / "audit.log"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+# --- the patterns -----------------------------------------------------------
+
+
+def test_allow_patterns_keep_only_matching_tools():
+    policy = ToolPolicy(allowed=("get_*",), denied=())
+    assert policy.permits("get_order")
+    assert not policy.permits("list_orders")
+
+
+def test_deny_patterns_hide_matching_tools():
+    policy = ToolPolicy(allowed=None, denied=("list_*",))
+    assert policy.permits("get_order")
+    assert not policy.permits("list_orders")
+
+
+def test_deny_wins_over_allow():
+    policy = ToolPolicy(allowed=("get_*",), denied=("get_internal_*",))
+    assert policy.permits("get_order")
+    assert not policy.permits("get_internal_audit")
+
+
+def test_an_empty_allow_list_allows_nothing_and_an_unset_one_allows_all():
+    assert not ToolPolicy(allowed=(), denied=()).permits("get_order")
+    assert ToolPolicy(allowed=None, denied=()).permits("get_order")
+
+
+def test_patterns_are_case_sensitive_globs_on_the_unprefixed_name():
+    policy = ToolPolicy(allowed=("get_*",), denied=())
+    assert not policy.permits("GET_ORDER")
+    # only the exact "<adapter_id>_" prefix is stripped, even when the id has an underscore
+    assert short_tool_name("legacy_orders", "legacy_orders_get_order") == "get_order"
+    assert short_tool_name("orders", "orders_get_order") == "get_order"
+
+
+def test_patterns_apply_to_the_discovered_tools(tmp_path):
+    authz = {"allowed_tool_patterns": ["get_*", "list_*"], "denied_tool_patterns": ["get_internal_*"]}
+    app = Legacy2McpApp(_config(tmp_path, [_adapter(authz)]))
+    try:
+        assert _tool_names(app) == {"orders_get_order", "orders_list_orders", "describe_capabilities"}
+    finally:
+        app.close()
+
+
+# --- the write ceiling ------------------------------------------------------
+
+
+def test_a_pattern_cannot_expose_a_write_tool_when_writes_are_off(tmp_path):
+    app = Legacy2McpApp(_config(tmp_path, [_adapter({"allowed_tool_patterns": ["*", "create_*"]})]))
+    try:
+        assert "orders_create_order" not in _tool_names(app)
+    finally:
+        app.close()
+
+
+def test_with_writes_on_the_patterns_still_decide(tmp_path):
+    allowed = Legacy2McpApp(_config(tmp_path, [_adapter({"allowed_tool_patterns": ["*"]}, allow_writes=True)]))
+    denied = Legacy2McpApp(
+        _config(tmp_path, [_adapter({"denied_tool_patterns": ["create_*"]}, allow_writes=True)])
+    )
+    try:
+        assert "orders_create_order" in _tool_names(allowed)
+        assert "orders_create_order" not in _tool_names(denied)
+    finally:
+        allowed.close()
+        denied.close()
+
+
+# --- no block: unchanged ----------------------------------------------------
+
+
+def test_without_an_authorization_block_every_discovered_tool_stays(tmp_path):
+    app = Legacy2McpApp(_config(tmp_path, [_adapter()]))
+    try:
+        assert _tool_names(app) == {
+            "orders_list_orders",
+            "orders_get_order",
+            "orders_get_internal_audit",
+            "describe_capabilities",
+        }
+        assert app.config.http_tokens() == {}
+    finally:
+        app.close()
+
+
+@pytest.mark.asyncio
+async def test_without_an_authorization_block_the_audit_identity_stays_unknown(tmp_path):
+    app = Legacy2McpApp(_config(tmp_path, [_adapter()]))
+    try:
+        await _stdio_session(app, lambda s: s.call_tool("describe_capabilities", {}))
+    finally:
+        app.close()
+
+    assert {line["identity"] for line in _audit(tmp_path)} == {"unknown"}
+
+
+# --- hidden tools over a real MCP session -----------------------------------
+
+
+async def _stdio_session(app: Legacy2McpApp, body):
+    """A real ClientSession against app.mcp_server over the SDK's in-memory
+    transport, which (like stdio) carries no HTTP request."""
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        server_task = asyncio.create_task(
+            app.mcp_server.run(*server_streams, app.mcp_server.create_initialization_options())
+        )
+        try:
+            async with ClientSession(*client_streams) as session:
+                await session.initialize()
+                return await body(session)
+        finally:
+            server_task.cancel()
+            try:
+                await server_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_tool_is_missing_from_list_tools_and_answers_unknown_tool(tmp_path):
+    app = Legacy2McpApp(_config(tmp_path, [_adapter({"denied_tool_patterns": ["get_internal_*"]})]))
+
+    async def body(session):
+        listed = await session.list_tools()
+        hidden = await session.call_tool("orders_get_internal_audit", {})
+        missing = await session.call_tool("orders_no_such_tool", {})
+        caps = await session.call_tool("describe_capabilities", {})
+        return listed, hidden, missing, caps
+
+    try:
+        listed, hidden, missing, caps = await _stdio_session(app, body)
+    finally:
+        app.close()
+
+    names = {t.name for t in listed.tools}
+    assert "orders_get_internal_audit" not in names
+    assert {"orders_get_order", "orders_list_orders", "describe_capabilities"} <= names
+    # the same error shape as a tool that doesn't exist, so nothing reveals it is there
+    assert hidden.is_error is True
+    assert hidden.content[0].text == "Unknown tool: 'orders_get_internal_audit'"
+    assert missing.content[0].text == "Unknown tool: 'orders_no_such_tool'"
+    assert "orders_get_internal_audit" not in caps.content[0].text
+
+
+def test_a_pattern_that_matches_nothing_logs_a_warning(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger="legacy2mcp.server"):
+        app = Legacy2McpApp(_config(tmp_path, [_adapter({"allowed_tool_patterns": ["get_*", "selcet_*"]})]))
+    app.close()
+
+    assert "pattern 'selcet_*' matches none" in caplog.text
+    assert "'get_*'" not in caplog.text
+
+
+# --- the stdio role ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_over_stdio_the_role_is_stdio_role_in_every_audit_line(tmp_path):
+    authz = AuthorizationConfig(stdio_role="operator")
+    app = Legacy2McpApp(_config(tmp_path, [_adapter()], authorization=authz))
+
+    async def body(session):
+        await session.call_tool("describe_capabilities", {})
+        await session.call_tool("orders_get_order", {"order_id": "not-a-number"})
+
+    try:
+        await _stdio_session(app, body)
+    finally:
+        app.close()
+
+    lines = _audit(tmp_path)
+    assert [line["event"] for line in lines] == [
+        "tool_call_start",
+        "tool_call_success",
+        "tool_call_start",
+        "tool_call_error",
+    ]
+    assert {line["identity"] for line in lines} == {"stdio:operator"}
+
+
+# --- HTTP roles -------------------------------------------------------------
+
+
+def _http_app(tmp_path, monkeypatch, *, legacy=True, adapters=None) -> Legacy2McpApp:
+    monkeypatch.setenv("L2M_READER_TOKEN", READER_TOKEN)
+    monkeypatch.setenv("L2M_OPERATOR_TOKEN", OPERATOR_TOKEN)
+    monkeypatch.setenv("L2M_LEGACY_TOKEN", LEGACY_TOKEN)
+    server = ServerConfig(
+        name="test-authz-http",
+        transport="http",
+        port=_free_port(),
+        token_env="L2M_LEGACY_TOKEN" if legacy else None,
+    )
+    authz = AuthorizationConfig(
+        roles={"reader": {"token_env": "L2M_READER_TOKEN"}, "operator": {"token_env": "L2M_OPERATOR_TOKEN"}}
+    )
+    if adapters is None:
+        adapters = [_adapter({"denied_tool_patterns": ["get_internal_*"]})]
+    return Legacy2McpApp(_config(tmp_path, adapters, server=server, authorization=authz))
+
+
+async def _http_session(url: str, token: str):
+    import httpx2
+    from mcp.client.streamable_http import streamable_http_client
+
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=10) as http:
+        async with streamable_http_client(url, http_client=http) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                listed = await session.list_tools()
+                await session.call_tool("describe_capabilities", {})
+                hidden = await session.call_tool("orders_get_internal_audit", {})
+                return sorted(t.name for t in listed.tools), hidden
+
+
+@pytest.mark.asyncio
+async def test_over_http_each_token_resolves_its_own_role(tmp_path, monkeypatch):
+    with _Running(_http_app(tmp_path, monkeypatch)) as running:
+        reader_tools, reader_hidden = await _http_session(running.url, READER_TOKEN)
+        operator_tools, operator_hidden = await _http_session(running.url, OPERATOR_TOKEN)
+        legacy_tools, _ = await _http_session(running.url, LEGACY_TOKEN)
+        unknown = _post(running.url, {"Authorization": "Bearer not-a-configured-token"})
+
+    identities = [line["identity"] for line in _audit(tmp_path)]
+    # describe_capabilities (start, success) then the hidden tool (unknown: no audit line)
+    assert identities == ["http:reader"] * 2 + ["http:operator"] * 2 + [f"http:{LEGACY_TOKEN_LABEL}"] * 2
+    # static patterns apply to every role alike; per-role patterns are a later change
+    assert reader_tools == operator_tools == legacy_tools == [
+        "describe_capabilities",
+        "orders_get_order",
+        "orders_list_orders",
+    ]
+    for hidden in (reader_hidden, operator_hidden):
+        assert hidden.is_error is True
+        assert hidden.content[0].text == "Unknown tool: 'orders_get_internal_audit'"
+    assert unknown[0] == 401
+
+
+@pytest.mark.asyncio
+async def test_the_single_shared_token_still_works_on_its_own(tmp_path, monkeypatch):
+    monkeypatch.setenv("L2M_LEGACY_TOKEN", LEGACY_TOKEN)
+    server = ServerConfig(name="t", transport="http", port=_free_port(), token_env="L2M_LEGACY_TOKEN")
+    app = Legacy2McpApp(_config(tmp_path, [_adapter({"denied_tool_patterns": ["get_internal_*"]})], server=server))
+
+    with _Running(app) as running:
+        tools, _ = await _http_session(running.url, LEGACY_TOKEN)
+        missing = _post(running.url)
+
+    assert "orders_get_order" in tools
+    assert missing[0] == 401
+    # no roles configured: the audit log reads as it did before roles existed
+    assert {line["identity"] for line in _audit(tmp_path)} == {"unknown"}
+
+
+@pytest.mark.asyncio
+async def test_role_tokens_work_without_the_shared_token(tmp_path, monkeypatch):
+    with _Running(_http_app(tmp_path, monkeypatch, legacy=False)) as running:
+        tools, _ = await _http_session(running.url, READER_TOKEN)
+        legacy = _post(running.url, {"Authorization": f"Bearer {LEGACY_TOKEN}"})
+
+    assert "orders_get_order" in tools
+    assert legacy[0] == 401
+
+
+@pytest.mark.asyncio
+async def test_the_middleware_puts_the_role_in_the_request_state_and_checks_every_token(monkeypatch):
+    seen = []
+    compared = []
+
+    async def inner(scope, receive, send):
+        seen.append(scope["state"][ROLE_STATE_KEY])
+
+    import legacy2mcp.http_auth as http_auth
+
+    real = http_auth.hmac.compare_digest
+    monkeypatch.setattr(http_auth.hmac, "compare_digest", lambda a, b: compared.append(b) or real(a, b))
+    middleware = BearerTokenMiddleware(
+        inner, tokens={READER_TOKEN: "reader", OPERATOR_TOKEN: "operator", LEGACY_TOKEN: None}
+    )
+
+    scope = {"type": "http", "headers": [(b"authorization", f"Bearer {READER_TOKEN}".encode())], "state": {}}
+    await middleware(scope, None, None)
+
+    assert seen == ["reader"]
+    # no early return on the first match: all three tokens are compared
+    assert len(compared) == 3
+
+
+def test_the_middleware_refuses_an_empty_token():
+    async def inner(scope, receive, send):
+        pass
+
+    with pytest.raises(ValueError, match="no empty token"):
+        BearerTokenMiddleware(inner, tokens={"": "reader"})
+    with pytest.raises(ValueError, match="at least one token"):
+        BearerTokenMiddleware(inner)
+
+
+# --- config -----------------------------------------------------------------
+
+
+def test_per_role_patterns_on_an_adapter_are_refused_for_now():
+    with pytest.raises(ValidationError, match="per-role tool patterns"):
+        _adapter({"roles": {"reader": ["get_*"]}})
+
+
+def test_a_misspelled_authorization_key_is_refused():
+    with pytest.raises(ValidationError, match="allow_tool_patterns"):
+        _adapter({"allow_tool_patterns": ["get_*"]})
+    with pytest.raises(ValidationError, match="role"):
+        AuthorizationConfig(role={"reader": {"token_env": "X"}})
+
+
+def test_an_empty_pattern_is_refused():
+    with pytest.raises(ValidationError, match="must not be empty"):
+        _adapter({"allowed_tool_patterns": [" "]})
+
+
+def test_stdio_role_must_be_a_defined_role_when_roles_exist():
+    with pytest.raises(ValidationError, match="stdio_role 'admin' is not one of authorization.roles"):
+        AuthorizationConfig(stdio_role="admin", roles={"reader": {"token_env": "R"}})
+    assert AuthorizationConfig(stdio_role="admin").stdio_role == "admin"
+
+
+def test_role_names_and_token_envs_are_checked():
+    with pytest.raises(ValidationError, match="may only use letters"):
+        AuthorizationConfig(roles={"server.token_env": {"token_env": "R"}})
+    with pytest.raises(ValidationError, match="use the same token_env"):
+        AuthorizationConfig(roles={"a": {"token_env": "R"}, "b": {"token_env": "R"}})
+
+
+def test_two_entries_sharing_a_token_fail_at_startup(tmp_path, monkeypatch):
+    monkeypatch.setenv("L2M_READER_TOKEN", READER_TOKEN)
+    monkeypatch.setenv("L2M_LEGACY_TOKEN", READER_TOKEN)
+    config = _config(
+        tmp_path,
+        [],
+        server=ServerConfig(transport="http", token_env="L2M_LEGACY_TOKEN"),
+        authorization=AuthorizationConfig(roles={"reader": {"token_env": "L2M_READER_TOKEN"}}),
+    )
+    with pytest.raises(ConfigError, match="hold the same token"):
+        config.http_tokens()
+
+
+def test_an_unset_role_token_is_a_config_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("L2M_UNSET_ROLE_TOKEN", raising=False)
+    config = _config(
+        tmp_path,
+        [],
+        server=ServerConfig(transport="http"),
+        authorization=AuthorizationConfig(roles={"reader": {"token_env": "L2M_UNSET_ROLE_TOKEN"}}),
+    )
+    with pytest.raises(ConfigError, match="'L2M_UNSET_ROLE_TOKEN' is not set"):
+        config.http_tokens()
+
+
+def test_role_tokens_satisfy_the_beyond_localhost_check():
+    authz = AuthorizationConfig(roles={"reader": {"token_env": "R"}})
+    config = Legacy2McpConfig(server=ServerConfig(transport="http", host="0.0.0.0"), authorization=authz)
+    assert config.server.host == "0.0.0.0"
+
+
+def test_the_yaml_shape_from_the_design_loads(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "server:\n  transport: http\n"
+        "authorization:\n  stdio_role: operator\n  roles:\n"
+        "    reader: {token_env: L2M_READER_TOKEN}\n    operator: {token_env: L2M_OPERATOR_TOKEN}\n"
+        "adapters:\n  - id: orders\n    type: rest\n    config: {base_url: 'http://127.0.0.1:9'}\n"
+        "    authorization:\n      allowed_tool_patterns: ['get_*', 'list_*']\n"
+        "      denied_tool_patterns: ['get_internal_*']\n",
+        encoding="utf-8",
+    )
+    config = load_config(str(path))
+
+    assert config.authorization.stdio_role == "operator"
+    assert sorted(config.authorization.roles) == ["operator", "reader"]
+    assert config.adapters[0].authorization.denied_tool_patterns == ["get_internal_*"]
+
+
+def test_run_refuses_http_when_a_role_token_is_unset(tmp_path, monkeypatch, capsys):
+    from legacy2mcp import cli
+
+    monkeypatch.delenv("L2M_UNSET_ROLE_TOKEN", raising=False)
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "server:\n  transport: http\n"
+        "authorization:\n  roles:\n    reader: {token_env: L2M_UNSET_ROLE_TOKEN}\n"
+        "security:\n  audit:\n    enabled: false\nadapters: []\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("sys.argv", ["legacy2mcp", "run", "--config", str(config)])
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+
+    assert excinfo.value.code == 1
+    assert "'L2M_UNSET_ROLE_TOKEN' is not set" in capsys.readouterr().err

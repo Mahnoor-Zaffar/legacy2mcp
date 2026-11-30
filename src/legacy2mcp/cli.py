@@ -64,16 +64,16 @@ def _cmd_run(args: argparse.Namespace) -> None:
 def _run_http(app: Legacy2McpApp, config) -> None:
     server = config.server
     try:
-        token = server.http_token()
+        tokens = config.http_tokens()
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
     url = f"http://{'[' + server.host + ']' if ':' in server.host else server.host}:{server.port}{server.path}"
     print(f"Serving MCP over HTTP at {url}", file=sys.stderr)
-    if token is None:
+    if not tokens:
         print(
-            "warning: no server.token_env is set, so any process on this machine can call these tools. "
-            "Set server.token_env to require a bearer token.",
+            "warning: no server.token_env or authorization.roles is set, so any process on this machine "
+            "can call these tools. Set server.token_env to require a bearer token.",
             file=sys.stderr,
         )
     asyncio.run(app.run_http())

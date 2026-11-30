@@ -125,12 +125,14 @@ A production-shaped template lives at
 |---|---|---|
 | `server.name` | `legacy2mcp` | MCP server name reported to clients |
 | `server.transport` | `stdio` | `stdio`, or `http` for Streamable HTTP (see [HTTP transport](#http-transport)) |
-| `server.host` | `127.0.0.1` | `http` only: the address to listen on; any non-loopback address needs `server.token_env` |
+| `server.host` | `127.0.0.1` | `http` only: the address to listen on; any non-loopback address needs `server.token_env` or `authorization.roles` |
 | `server.port` | `8000` | `http` only |
 | `server.path` | `/mcp` | `http` only: the MCP endpoint's path |
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
 | `adapters[].type` | — | `soap`, `db`, or `rest` (implemented); `queue` is on the roadmap |
+| `adapters[].authorization` | unset | allow/deny tool patterns (see [Authorization](#authorization)) |
+| `authorization` | unset | caller roles (see [Authorization](#authorization)) |
 
 **SOAP adapter config:**
 
@@ -206,3 +208,57 @@ and writes-off defaults as over stdio. A client sends
 `Authorization: Bearer <token>` on every request; without it, or with
 another token, the answer is `401`. See
 [docs/security.md](security.md#the-http-transport) for what is checked.
+
+## Authorization
+
+Two optional blocks narrow what callers can do and record who they are.
+Without them, every discovered tool is served and `server.token_env` works
+as described above.
+
+```yaml
+server:
+  transport: http
+authorization:
+  stdio_role: operator              # over stdio, the role is this
+  roles:                            # over HTTP, the role is whose token the request carries
+    reader:   {token_env: L2M_READER_TOKEN}
+    operator: {token_env: L2M_OPERATOR_TOKEN}
+adapters:
+  - id: orders
+    type: db
+    config: {...}
+    authorization:                  # sibling of config, so it works for every adapter type
+      allowed_tool_patterns: ["select_*", "query_*"]
+      denied_tool_patterns: ["query_internal_*"]
+```
+
+**Tool patterns.** `allowed_tool_patterns` and `denied_tool_patterns` are
+case-sensitive globs (`*`, `?`, `[...]`) over the adapter's tool names,
+written without the `<adapter_id>_` prefix: `select_*` matches
+`orders_select_customers`. A tool is served only if it matches an allowed
+pattern (when the list is set; an empty list allows nothing) and no denied
+pattern. Deny wins. The patterns apply to what the adapter discovered, so
+`allow_write_operations`, `include_operations` / `exclude_operations` and
+the DB/REST `write` flags stay the ceiling: `["*"]` never brings back a
+write the adapter hid. A hidden tool is left out of `tools/list` and
+`describe_capabilities`, and calling it answers `Unknown tool`, the same as
+a tool that doesn't exist. A pattern that matches no discovered tool logs a
+warning at startup. Per-role patterns are not supported yet, and a `roles`
+key under an adapter's `authorization` fails to load.
+
+**Roles.** Each role's bearer token is read from its own environment
+variable. Over HTTP a request must carry one of the role tokens or
+`server.token_env`'s token, compared in constant time against all of them.
+Two entries sharing a token, or a role whose variable is unset, stop `run`
+at startup. When `roles` is set, `stdio_role` must name one of them. The
+role goes into every audit line as `identity`: `"stdio:operator"`,
+`"http:reader"`, or `"http:server.token_env"` for a caller that sent
+`server.token_env`'s token. A caller with no role is logged as
+`"unknown"`, as before. Role names use letters, digits, `_` and `-`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `authorization.stdio_role` | — | the role recorded for stdio callers |
+| `authorization.roles.<name>.token_env` | — | `http` only: the environment variable holding that role's bearer token |
+| `adapters[].authorization.allowed_tool_patterns` | unset (all) | globs a tool must match to be served |
+| `adapters[].authorization.denied_tool_patterns` | `[]` | globs that hide a tool; deny wins |

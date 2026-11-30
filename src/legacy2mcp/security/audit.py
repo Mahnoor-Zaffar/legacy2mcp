@@ -9,9 +9,11 @@ practice. OpenTelemetry export and pluggable sinks (stdout, OTLP) are
 straightforward additions later (see docs/roadmap.md) but add
 dependencies and configuration surface this MVP doesn't need yet.
 
-No authentication/identity system ships in v0.1 (see docs/roadmap.md),
-so `identity` is best-effort: the MCP transport-level caller info if
-the running MCP SDK version exposes it, else "unknown".
+`identity` is the caller's role, prefixed with its transport:
+`stdio:<authorization.stdio_role>`, or `http:<role>` for the role whose
+bearer token the HTTP request carried (see http_auth.py). It is "unknown"
+when no role applies, which is every call when no `authorization` block
+is configured.
 """
 
 from __future__ import annotations

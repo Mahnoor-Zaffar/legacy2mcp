@@ -29,8 +29,9 @@ from legacy2mcp.adapters.rest_adapter import RestAdapter
 from legacy2mcp.adapters.soap_adapter import SoapAdapter
 from legacy2mcp.capabilities import build_describe_capabilities_entry
 from legacy2mcp.config import AdapterConfig, Legacy2McpConfig
-from legacy2mcp.http_auth import BearerTokenMiddleware
+from legacy2mcp.http_auth import ROLE_STATE_KEY, BearerTokenMiddleware
 from legacy2mcp.security.audit import AuditLogger
+from legacy2mcp.security.authorization import ToolPolicy, short_tool_name
 from legacy2mcp.security.validation import ValidationError, validate_arguments
 
 logger = logging.getLogger("legacy2mcp.server")
@@ -85,7 +86,7 @@ class Legacy2McpApp:
             adapter = build_adapter(adapter_config)
             self._adapters[adapter_config.id] = adapter
 
-            tool_defs = adapter.discover_tools()
+            tool_defs = self._authorized_tools(adapter_config, adapter.discover_tools())
             for tool_def in tool_defs:
                 if tool_def.name in self._tools:
                     raise ValueError(
@@ -100,6 +101,45 @@ class Legacy2McpApp:
                 adapter_config.type,
                 len(tool_defs),
             )
+
+    @staticmethod
+    def _authorized_tools(adapter_config: AdapterConfig, tool_defs: list[ToolDefinition]) -> list[ToolDefinition]:
+        """The adapter's `authorization` patterns applied to what its
+        `discover_tools()` returned, so they can only narrow it. A hidden tool
+        is never registered: it is absent from tools/list and
+        describe_capabilities, and a call to it is an unknown tool."""
+        if adapter_config.authorization is None:
+            return tool_defs
+        policy = ToolPolicy.from_config(adapter_config.authorization)
+        short_names = [short_tool_name(adapter_config.id, t.name) for t in tool_defs]
+        for pattern in policy.unmatched_patterns(short_names):
+            logger.warning(
+                "Adapter '%s': authorization pattern '%s' matches none of its discovered tools.",
+                adapter_config.id,
+                pattern,
+            )
+        kept = [t for t, short in zip(tool_defs, short_names) if policy.permits(short)]
+        if len(kept) < len(tool_defs):
+            logger.info(
+                "Adapter '%s': authorization patterns hide %d of %d tool(s).",
+                adapter_config.id,
+                len(tool_defs) - len(kept),
+                len(tool_defs),
+            )
+        return kept
+
+    def _caller_identity(self, ctx: Any) -> str:
+        """The audit identity of the caller behind one MCP request: `stdio:<role>`
+        from authorization.stdio_role, `http:<role>` from the token the HTTP
+        request carried (BearerTokenMiddleware put its label in the request's
+        state), or "unknown" when there is no role, as before roles existed."""
+        request = getattr(ctx, "request", None)
+        if request is None:
+            role = self.config.authorization.stdio_role
+            return f"stdio:{role}" if role else "unknown"
+        state = getattr(request, "scope", {}).get("state") or {}
+        role = state.get(ROLE_STATE_KEY)
+        return f"http:{role}" if role else "unknown"
 
     def _register_capabilities_tool(self) -> None:
         """`describe_capabilities`: always on, read-only, no side effects --
@@ -135,7 +175,7 @@ class Legacy2McpApp:
     async def _on_call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         arguments = params.arguments or {}
         try:
-            content = await self._dispatch(params.name, arguments)
+            content = await self._dispatch(params.name, arguments, identity=self._caller_identity(ctx))
         except Exception as exc:
             # Tool-execution failures (bad args, adapter/transport errors)
             # are reported as an error *result*, not a JSON-RPC protocol
@@ -144,27 +184,31 @@ class Legacy2McpApp:
             return types.CallToolResult(content=[types.TextContent(type="text", text=str(exc))], isError=True)
         return types.CallToolResult(content=content)
 
-    async def _dispatch(self, name: str, arguments: dict[str, Any]) -> list[types.TextContent]:
+    async def _dispatch(
+        self, name: str, arguments: dict[str, Any], identity: str = "unknown"
+    ) -> list[types.TextContent]:
+        # A tool hidden by authorization patterns was never registered, so it
+        # gets the same answer as a tool that doesn't exist.
         if name not in self._tools:
             raise ValueError(f"Unknown tool: '{name}'")
 
         adapter, tool_def = self._tools[name]
-        started_at = self.audit.log_call_start(name, arguments)
+        started_at = self.audit.log_call_start(name, arguments, identity=identity)
 
         try:
             validate_arguments(arguments, tool_def.input_schema, name)
             result = await adapter.invoke(name, arguments)
         except ValidationError as exc:
-            self.audit.log_call_error(name, started_at, str(exc))
+            self.audit.log_call_error(name, started_at, str(exc), identity=identity)
             raise ValueError(str(exc)) from exc
         except AdapterError as exc:
-            self.audit.log_call_error(name, started_at, str(exc))
+            self.audit.log_call_error(name, started_at, str(exc), identity=identity)
             raise ValueError(str(exc)) from exc
         except Exception as exc:  # pragma: no cover - defensive catch-all
-            self.audit.log_call_error(name, started_at, f"Unexpected error: {exc}")
+            self.audit.log_call_error(name, started_at, f"Unexpected error: {exc}", identity=identity)
             raise
 
-        self.audit.log_call_success(name, started_at)
+        self.audit.log_call_success(name, started_at, identity=identity)
         return [types.TextContent(type="text", text=json.dumps(result, default=str))]
 
     def close(self) -> None:
@@ -181,8 +225,10 @@ class Legacy2McpApp:
         app = self.mcp_server.streamable_http_app(
             streamable_http_path=server_config.path, host=server_config.host
         )
-        token = server_config.http_token()
-        return BearerTokenMiddleware(app, token) if token else app
+        # Each accepted token, server.token_env's and every authorization.roles
+        # token, mapped to the label the audit log records for its caller.
+        tokens = self.config.http_tokens()
+        return BearerTokenMiddleware(app, tokens=tokens) if tokens else app
 
     async def run_http(self) -> None:
         import uvicorn

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Tool authorization patterns** (#17): an adapter's new `authorization`
+  block takes `allowed_tool_patterns` and `denied_tool_patterns`, globs over
+  its tool names without the `<adapter_id>_` prefix. Deny wins. They apply
+  after discovery, so `allow_write_operations` and the operation filters
+  stay the ceiling. A hidden tool is left out of `tools/list` and
+  `describe_capabilities` and answers `Unknown tool`.
+- **Caller roles** (#17): a top-level `authorization` block with
+  `stdio_role` and per-role HTTP bearer tokens (`roles.<name>.token_env`).
+  The role is recorded in every audit line (`"stdio:operator"`,
+  `"http:reader"`). `server.token_env` keeps working alongside role tokens.
+
+### Changed
+
+- The check that a non-loopback HTTP host has a token moved from
+  `ServerConfig` to `Legacy2McpConfig`, so `authorization.roles` tokens
+  satisfy it too.
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
