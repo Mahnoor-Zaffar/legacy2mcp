@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
 ### Added
 
 - **Tool authorization patterns** (#17): an adapter's new `authorization`
@@ -26,12 +28,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   one object, and a function's result set as rows. Every procedure counts
   as a write unless marked `read_only: true`, which runs it in a read-only
   transaction. SQL Server and Oracle are follow-ups (#10).
+- **New look for the `analyze` report** (#145): a dark glass design by
+  default, with bright text, rounded cards, numbered sections, risk-colored
+  flow edges and glowing KPI tiles. The light theme is still one click away,
+  and printing (or Save as PDF) always uses light colors.
 
 ### Changed
 
 - The check that a non-loopback HTTP host has a token moved from
   `ServerConfig` to `Legacy2McpConfig`, so `authorization.roles` tokens
   satisfy it too.
+- **SECURITY.md points to the OWASP Vulnerability Disclosure Program**
+  (#152) as the preferred way to report a vulnerability, next to GitHub
+  private vulnerability reporting. Each advisory will name the affected
+  versions, the fixed version and any workaround.
+- **CI runs `ruff check`** (#142): pyflakes errors, statement-level
+  pycodestyle errors and import order. See CONTRIBUTING.md.
+- **The MCP Inspector check passes with a warning when the public Petstore
+  demo is down** (#156), instead of failing every build. A successful call
+  is now checked more strictly: content, no `isError`, and audit-logged as a
+  success.
+- README report screenshots and the sample report use the new design (#155).
+- Unit tests for `legacy2mcp run` (stdio and HTTP) and `main()` subcommand
+  dispatch (#146).
 
 ### Fixed
 
