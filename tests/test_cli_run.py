@@ -8,7 +8,7 @@ import pytest
 
 import legacy2mcp.cli as cli_module
 from legacy2mcp.cli import _cmd_run, main
-from legacy2mcp.server import LegacyMcpApp
+from legacy2mcp.server import Legacy2McpApp
 
 
 def _write_config(
@@ -44,14 +44,14 @@ def test_cmd_run_stdio_calls_run_stdio_and_closes(
     cfg = _write_config(tmp_path / "config.yaml", transport="stdio")
     calls = {"run_stdio": 0, "close": 0}
 
-    async def fake_run_stdio(self: LegacyMcpApp) -> None:
+    async def fake_run_stdio(self: Legacy2McpApp) -> None:
         calls["run_stdio"] += 1
 
-    def fake_close(self: LegacyMcpApp) -> None:
+    def fake_close(self: Legacy2McpApp) -> None:
         calls["close"] += 1
 
-    monkeypatch.setattr(LegacyMcpApp, "run_stdio", fake_run_stdio)
-    monkeypatch.setattr(LegacyMcpApp, "close", fake_close)
+    monkeypatch.setattr(Legacy2McpApp, "run_stdio", fake_run_stdio)
+    monkeypatch.setattr(Legacy2McpApp, "close", fake_close)
 
     _cmd_run(argparse.Namespace(config=str(cfg), log_level="INFO"))
 
@@ -66,14 +66,14 @@ def test_cmd_run_http_calls_run_http_and_warns_without_token(
     cfg = _write_config(tmp_path / "config.yaml", transport="http")
     calls = {"run_http": 0, "close": 0}
 
-    async def fake_run_http(self: LegacyMcpApp) -> None:
+    async def fake_run_http(self: Legacy2McpApp) -> None:
         calls["run_http"] += 1
 
-    def fake_close(self: LegacyMcpApp) -> None:
+    def fake_close(self: Legacy2McpApp) -> None:
         calls["close"] += 1
 
-    monkeypatch.setattr(LegacyMcpApp, "run_http", fake_run_http)
-    monkeypatch.setattr(LegacyMcpApp, "close", fake_close)
+    monkeypatch.setattr(Legacy2McpApp, "run_http", fake_run_http)
+    monkeypatch.setattr(Legacy2McpApp, "close", fake_close)
 
     _cmd_run(argparse.Namespace(config=str(cfg), log_level="INFO"))
 
@@ -96,14 +96,14 @@ def test_cmd_run_http_missing_token_env_exits_1(
     monkeypatch.delenv("MISSING_LEGACY2MCP_TOKEN_TEST", raising=False)
     calls = {"run_http": 0, "close": 0}
 
-    async def fake_run_http(self: LegacyMcpApp) -> None:
+    async def fake_run_http(self: Legacy2McpApp) -> None:
         calls["run_http"] += 1
 
-    def fake_close(self: LegacyMcpApp) -> None:
+    def fake_close(self: Legacy2McpApp) -> None:
         calls["close"] += 1
 
-    monkeypatch.setattr(LegacyMcpApp, "run_http", fake_run_http)
-    monkeypatch.setattr(LegacyMcpApp, "close", fake_close)
+    monkeypatch.setattr(Legacy2McpApp, "run_http", fake_run_http)
+    monkeypatch.setattr(Legacy2McpApp, "close", fake_close)
 
     with pytest.raises(SystemExit) as exc:
         _cmd_run(argparse.Namespace(config=str(cfg), log_level="INFO"))
