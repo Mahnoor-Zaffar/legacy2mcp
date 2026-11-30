@@ -19,9 +19,10 @@ issues, not this file -- but in short, the biggest gaps today are:
   captures queue descriptions into a contract; there's no runtime adapter
   to actually publish/subscribe yet.
 - **Stored-procedure calling** -- `discover --stored-procs` already reads
-  a live procedure/function catalog; calling one at runtime (same
-  named-parameter posture the `db` adapter already uses for tables) is
-  still future work.
+  a live procedure/function catalog, and the `db` adapter can call a
+  Postgres one listed under `procedures:`; SQL Server and Oracle calling,
+  and converting a `--stored-procs` contract in `init --from-contract`,
+  are still future work.
 - **A direct `init --db-dialect ... --db-dsn-env ...` entry point** --
   today a `db` config only comes from a repo scan (ORM detection) or a
   hand-written config; there's no live "point at a database and get a

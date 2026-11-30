@@ -189,11 +189,13 @@ A few things worth knowing:
   HTML page, for a page `--webpage-url` can't reach: one behind a login,
   saved with the browser's "Save As" or captured by another tool. See
   [below](#a-saved-html-page---html-file).
-- **Stored procedures and queue descriptions are documented, not runnable
+- **Stored procedures and queue descriptions are documented, not converted
   yet.** `--stored-procs` and `--queue-config` still produce real contract
-  entries -- there's no adapter to actually *call* either today (see
-  [docs/roadmap.md](roadmap.md)), so `init --from-contract` skips them
-  with a clear TODO rather than pretending they work. Same reason
+  entries, but `init --from-contract` skips them with a clear TODO rather
+  than pretending they work: there's no queue adapter yet (see
+  [docs/roadmap.md](roadmap.md)), and a stored procedure is called by
+  listing it under a `db` adapter's `procedures:` by hand (Postgres only
+  so far, see [configuration.md](configuration.md)). Same reason
   `discover`'s auto-demo (above) has nothing to launch for a contract made
   up only of those -- it says so and just exits with the contract already
   written, rather than failing the whole command.

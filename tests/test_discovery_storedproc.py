@@ -26,7 +26,7 @@ def test_operation_from_procedure_maps_params_and_flags_no_adapter():
     assert op.side_effect == "write"  # "update_" prefix
     assert op.confidence == "high"
     assert op.needs_review is True
-    assert any("no runtime adapter" in n.lower() for n in op.notes)
+    assert any("procedures:" in n for n in op.notes)
 
     by_name = {f.name: f for f in op.fields}
     assert by_name["order_id"].type == "integer"
