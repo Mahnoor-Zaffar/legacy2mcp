@@ -127,7 +127,12 @@ config-generation logic with no network or LLM calls involved.
 
 ## Code style
 
-No enforced formatter/linter is wired into CI yet -- match the existing
+CI runs `ruff check .` (pinned in the `dev` extras, configured under
+`[tool.ruff]` in `pyproject.toml`): pyflakes errors such as unused imports
+and variables, syntax and statement-level pycodestyle errors, and import
+sorting. Line length is not enforced, and no formatter is enforced yet.
+Run `ruff check .` before opening a PR; `ruff check --fix .` fixes most
+findings, including import order. Beyond that, match the existing
 style: type hints throughout, `pydantic` models for config, dataclasses for
 plain data, comments only where the *why* isn't obvious from the code
 itself (a non-obvious constraint, a workaround, a subtlety a reader would
