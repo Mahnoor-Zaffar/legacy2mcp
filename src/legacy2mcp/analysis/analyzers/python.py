@@ -616,8 +616,10 @@ class PythonAnalyzer:
         full path ("cli db migrate")."""
         parsers: dict[str, list[str]] = {}  # variable -> command path of a sub-command parser
         groups: dict[str, list[str]] = {}  # variable -> command path an add_subparsers() hangs off
-        local_defs = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+        methods = {n for c in classes for n in c.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        local_defs = {n.name for n in ast.walk(tree)
+                      if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n not in methods}
 
         def receiver(node: ast.AST | None, method: str) -> ast.expr | None:
             """The `x` of an `x.<method>(...)` call."""
@@ -641,12 +643,20 @@ class PythonAnalyzer:
             """Only names that point at a real function; a loop variable or a
             parameter (`func=fn`) would otherwise become a handler that doesn't exist."""
             head, _, attr = target.partition(".")
+            owner = [c for c in classes if c.lineno <= line <= (c.end_lineno or c.lineno)]
+            if not attr and owner:
+                # A bare name reaches a method only in the class body itself, below
+                # its `def`. Inside another method it means the module-level name.
+                body = [f for f in owner[-1].body if f in methods]
+                in_method = any(f.lineno <= line <= (f.end_lineno or f.lineno) for f in ast.walk(owner[-1])
+                                if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)))
+                if not in_method and any(f.name == target and f.lineno < line for f in body):
+                    return f"{rel}::{owner[-1].name}.{target}"
             if head in imports.map:
                 return imports.qualify(target)
             if not attr:
                 return f"{rel}::{target}" if target in local_defs else None
             if head in {"self", "cls"} and "." not in attr:
-                owner = [c for c in classes if c.lineno <= line <= (c.end_lineno or c.lineno)]
                 return f"{rel}::{owner[-1].name}.{attr}" if owner else None
             return f"{rel}::{target}" if head in {c.name for c in classes} else None
 
