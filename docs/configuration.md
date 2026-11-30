@@ -94,8 +94,10 @@ A function's result set comes back as rows, capped at `max_rows` (default 200), 
 `OUT` (or `RETURNS TABLE`) columns as the keys. Every procedure counts as a write, since
 the catalog can't say what it does: it stays hidden unless `allow_write_operations: true`,
 or unless you mark it `read_only: true`, in which case it runs in a read-only transaction
-and the database refuses it if it writes anyway. Overloaded procedures and parameters
-with no name aren't supported yet.
+and Postgres refuses any table write it attempts (a read-only transaction doesn't stop
+everything, e.g. `nextval()` on a sequence or calls out to other systems). Overloaded
+procedures, parameters with no name, and procedures that `COMMIT` or `ROLLBACK` themselves
+(the call runs inside the driver's transaction) aren't supported yet.
 
 Columns are introspected from the live schema at startup, the same way SOAP operation
 schemas come from the WSDL -- there's nothing to hand-maintain. **There is no path from

@@ -184,7 +184,7 @@ class DbProcedureSettings(BaseModel):
     # We can't tell from the catalog what a procedure does, so every one
     # counts as a write (hidden unless allow_write_operations: true) unless
     # it's marked read_only here -- and a read_only call runs in a read-only
-    # transaction, so the database refuses it if it writes anyway.
+    # transaction, so Postgres refuses any table write it attempts anyway.
     read_only: bool = False
     max_rows: int = 200  # caps a function's result set
 

@@ -35,7 +35,9 @@ this.
    procedure does, each one counts as a write and needs
    `allow_write_operations: true` unless config marks it `read_only:
    true`. A `read_only` call runs in a read-only transaction, so Postgres
-   refuses it if the procedure writes anyway.
+   refuses any table write the procedure attempts anyway -- though not
+   every side effect (a sequence's `nextval()`, calls to other systems),
+   so mark a procedure `read_only` only when you know what it does.
 
 What it does *not* do yet: no column-level data masking (if a column
 is allowlisted, its values are returned as-is), no query timeout

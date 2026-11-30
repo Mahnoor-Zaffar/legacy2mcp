@@ -54,6 +54,13 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 CREATE PROCEDURE {s}.sneaky_cleanup() LANGUAGE sql AS $$ DELETE FROM {s}.orders $$;
+
+CREATE PROCEDURE {s}.describe_values(
+    IN p_ratio real, IN p_meta jsonb, INOUT p_summary text DEFAULT 'none')
+LANGUAGE plpgsql AS $$
+BEGIN
+    p_summary := p_ratio::text || ' ' || (p_meta ->> 'tag');
+END $$;
 """
 
 
@@ -119,6 +126,17 @@ async def test_function_rows_and_defaulted_parameter(tmp_path, schema):
         assert await _call(app, "orders_proc_orders_by_status", {"p_status": "open", "p_limit": 1}) == [
             {"id": 1, "total": "10.50"}
         ]
+    finally:
+        app.close()
+
+
+@pytest.mark.asyncio
+async def test_real_and_jsonb_values_bind_and_defaulted_inout_is_optional(tmp_path, schema):
+    app = _app(tmp_path, schema, [{"name": "describe_values", "read_only": True}], allow_write_operations=False)
+    try:
+        assert app._tools["orders_proc_describe_values"][1].input_schema["required"] == ["p_ratio", "p_meta"]
+        result = await _call(app, "orders_proc_describe_values", {"p_ratio": 0.5, "p_meta": {"tag": "vip"}})
+        assert result == {"p_summary": "0.5 vip"}
     finally:
         app.close()
 

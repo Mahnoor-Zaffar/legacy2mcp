@@ -49,7 +49,7 @@ class ProcedureParamInfo:
     name: str
     sql_type: str
     mode: str  # "IN" / "OUT" / "INOUT", or "" if the catalog didn't say
-    has_default: bool = False  # only read by describe_procedure(); a defaulted IN can be left out
+    has_default: bool = False  # only set by describe_procedure(); a defaulted IN can be left out
 
     @property
     def is_out(self) -> bool:
@@ -226,11 +226,16 @@ class PostgresDialect(DbDialect):
 
     def describe_procedure(self, conn: Any, name: str, db_schema: str | None) -> ProcedureInfo:
         # Grouped by specific_name rather than routine_name so overloads
-        # stay apart instead of having their parameters merged.
+        # stay apart instead of having their parameters merged. Defaults
+        # come from pg_proc.pronargdefaults (how many trailing input
+        # parameters have one): information_schema.parameters only shows
+        # parameter_default to the routine's owner, so a role with just
+        # EXECUTE would see every parameter as required.
         sql = (
             "SELECT r.specific_name, r.routine_type, p.ordinal_position, p.parameter_name, "
-            "  p.data_type, p.parameter_mode, p.parameter_default "
+            "  p.data_type, p.parameter_mode, pp.pronargdefaults "
             "FROM information_schema.routines r "
+            "JOIN pg_catalog.pg_proc pp ON pp.proname || '_' || pp.oid = r.specific_name "
             "LEFT JOIN information_schema.parameters p "
             "  ON r.specific_name = p.specific_name AND r.specific_schema = p.specific_schema "
             "WHERE r.routine_schema = %(schema)s AND r.routine_name = %(name)s "
@@ -244,11 +249,13 @@ class PostgresDialect(DbDialect):
         conn.commit()
 
         overloads: dict[str, ProcedureInfo] = {}
-        for specific_name, routine_type, position, param_name, data_type, mode, default in rows:
+        default_counts: dict[str, int] = {}
+        for specific_name, routine_type, position, param_name, data_type, mode, n_defaults in rows:
             proc = overloads.get(specific_name)
             if proc is None:
                 kind = "function" if routine_type == "FUNCTION" else "procedure"
                 proc = overloads[specific_name] = ProcedureInfo(name=name, kind=kind, params=[])
+                default_counts[specific_name] = n_defaults or 0
             if position is None:
                 continue  # a routine with no parameters at all
             if not param_name:
@@ -257,12 +264,7 @@ class PostgresDialect(DbDialect):
                     f"only procedures whose parameters all have names can be called."
                 )
             proc.params.append(
-                ProcedureParamInfo(
-                    name=param_name,
-                    sql_type=data_type or "",
-                    mode=(mode or "IN").upper(),
-                    has_default=default is not None,
-                )
+                ProcedureParamInfo(name=param_name, sql_type=data_type or "", mode=(mode or "IN").upper())
             )
 
         if not overloads:
@@ -272,7 +274,12 @@ class PostgresDialect(DbDialect):
                 f"'{schema}.{name}' is overloaded ({len(overloads)} signatures); calling an "
                 f"overloaded procedure isn't supported yet."
             )
-        return next(iter(overloads.values()))
+        [(specific_name, proc)] = overloads.items()
+        n_defaults = default_counts[specific_name]
+        if n_defaults:
+            for param in [p for p in proc.params if not p.is_out][-n_defaults:]:
+                param.has_default = True
+        return proc
 
     def call_procedure(
         self,
@@ -489,12 +496,23 @@ def _pg_escape_percent(text: str) -> str:
 
 
 def _pg_bind_value(sql_type: str, value: Any) -> Any:
-    """psycopg binds a Python float as double precision, and Postgres won't
-    implicitly cast that to numeric when it resolves which procedure to
-    call ("procedure ... does not exist"). A JSON number for a numeric
-    parameter is bound as a Decimal instead, which keeps its digits."""
-    if isinstance(value, float) and sql_type.strip().lower() in ("numeric", "decimal"):
+    """Postgres picks the procedure to call from the bound values' types,
+    without the assignment casts an INSERT would get, so a mismatch reads
+    as "procedure ... does not exist". psycopg binds a Python float as
+    double precision, which doesn't cast implicitly to numeric or real,
+    and can't bind a dict at all. Those cases are bound as the parameter's
+    own type instead (psycopg is only imported for the ones that need it)."""
+    sql_type = sql_type.strip().lower()
+    if isinstance(value, float) and sql_type in ("numeric", "decimal"):
         return Decimal(repr(value))
+    if isinstance(value, float) and sql_type == "real":
+        from psycopg.types.numeric import Float4
+
+        return Float4(value)
+    if isinstance(value, (dict, list)) and sql_type in ("json", "jsonb"):
+        from psycopg.types.json import Json, Jsonb
+
+        return Jsonb(value) if sql_type == "jsonb" else Json(value)
     return value
 
 

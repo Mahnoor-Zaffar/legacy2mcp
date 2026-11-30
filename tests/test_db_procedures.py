@@ -25,19 +25,19 @@ from legacy2mcp.config import DbAdapterSettings
 from legacy2mcp.security.validation import ValidationError as ArgumentValidationError
 from legacy2mcp.security.validation import validate_arguments
 
-# information_schema rows: (specific_name, routine_type, ordinal_position,
-# parameter_name, data_type, parameter_mode, parameter_default)
+# catalog rows: (specific_name, routine_type, ordinal_position, parameter_name,
+# data_type, parameter_mode, pg_proc.pronargdefaults)
 APPLY_DISCOUNT = [
-    ("apply_discount_1", "PROCEDURE", 1, "p_order_id", "integer", "IN", None),
-    ("apply_discount_1", "PROCEDURE", 2, "p_pct", "numeric", "IN", None),
-    ("apply_discount_1", "PROCEDURE", 3, "p_note", "text", "INOUT", None),
-    ("apply_discount_1", "PROCEDURE", 4, "p_new_total", "numeric", "OUT", None),
+    ("apply_discount_1", "PROCEDURE", 1, "p_order_id", "integer", "IN", 0),
+    ("apply_discount_1", "PROCEDURE", 2, "p_pct", "numeric", "IN", 0),
+    ("apply_discount_1", "PROCEDURE", 3, "p_note", "text", "INOUT", 0),
+    ("apply_discount_1", "PROCEDURE", 4, "p_new_total", "numeric", "OUT", 0),
 ]
 ORDERS_BY_STATUS = [
-    ("orders_by_status_2", "FUNCTION", 1, "p_status", "text", "IN", None),
-    ("orders_by_status_2", "FUNCTION", 2, "p_limit", "integer", "IN", "10"),
-    ("orders_by_status_2", "FUNCTION", 3, "id", "integer", "OUT", None),
-    ("orders_by_status_2", "FUNCTION", 4, "total", "numeric", "OUT", None),
+    ("orders_by_status_2", "FUNCTION", 1, "p_status", "text", "IN", 1),
+    ("orders_by_status_2", "FUNCTION", 2, "p_limit", "integer", "IN", 1),
+    ("orders_by_status_2", "FUNCTION", 3, "id", "integer", "OUT", 1),
+    ("orders_by_status_2", "FUNCTION", 4, "total", "numeric", "OUT", 1),
 ]
 
 
@@ -196,8 +196,21 @@ def test_describe_reads_modes_and_defaults_with_name_and_schema_bound():
     ]
 
 
+def test_describe_gives_defaults_to_the_trailing_inputs_skipping_out_params():
+    # pg_proc.pronargdefaults counts trailing *input* parameters; OUT ones
+    # in between don't take a default.
+    rows = [
+        ("p_9", "PROCEDURE", 1, "a", "integer", "IN", 2),
+        ("p_9", "PROCEDURE", 2, "o", "integer", "OUT", 2),
+        ("p_9", "PROCEDURE", 3, "b", "text", "INOUT", 2),
+        ("p_9", "PROCEDURE", 4, "c", "text", "IN", 2),
+    ]
+    info = PostgresDialect().describe_procedure(FakeConnection({"p": rows}), "p", None)
+    assert [(p.name, p.has_default) for p in info.params] == [("a", False), ("o", False), ("b", True), ("c", True)]
+
+
 def test_describe_accepts_a_procedure_with_no_parameters():
-    conn = FakeConnection({"ping": [("ping_3", "PROCEDURE", None, None, None, None, None)]})
+    conn = FakeConnection({"ping": [("ping_3", "PROCEDURE", None, None, None, None, 0)]})
     info = PostgresDialect().describe_procedure(conn, "ping", None)
     assert info.kind == "procedure" and info.params == []
 
@@ -207,10 +220,10 @@ def test_describe_accepts_a_procedure_with_no_parameters():
     [
         ([], "not found"),
         (
-            [("f_1", "FUNCTION", 1, "a", "integer", "IN", None), ("f_2", "FUNCTION", 1, "a", "text", "IN", None)],
+            [("f_1", "FUNCTION", 1, "a", "integer", "IN", 0), ("f_2", "FUNCTION", 1, "a", "text", "IN", 0)],
             "overloaded",
         ),
-        ([("f_1", "FUNCTION", 1, None, "integer", "IN", None)], "unnamed parameter"),
+        ([("f_1", "FUNCTION", 1, None, "integer", "IN", 0)], "unnamed parameter"),
     ],
 )
 def test_describe_refuses_what_it_cannot_call_unambiguously(rows, message):
@@ -284,7 +297,7 @@ async def test_procedure_result_is_one_object_of_out_and_inout_values():
 
 @pytest.mark.asyncio
 async def test_procedure_without_out_params_returns_an_empty_object():
-    conn = FakeConnection({"ping": [("ping_3", "PROCEDURE", None, None, None, None, None)]})
+    conn = FakeConnection({"ping": [("ping_3", "PROCEDURE", None, None, None, None, 0)]})
     adapter = _adapter(conn, [{"name": "ping"}], allow_write_operations=True)
     adapter.discover_tools()
     assert await adapter.invoke("db_proc_ping", {}) == {}
