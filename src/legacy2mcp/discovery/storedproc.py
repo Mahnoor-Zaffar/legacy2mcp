@@ -4,11 +4,11 @@ Interface Contract -- `legacy2mcp discover`'s one live-introspection
 source. Confidence is "high" (it's read straight from the database's own
 system catalog, same epistemic status as the db adapter's table/column
 introspection), but every operation here is unconditionally flagged
-`needs_review=True` for a different reason: no legacy2mcp adapter can
-actually *call* a stored procedure yet (see docs/roadmap.md), so this
-exists purely to document what's there for a human -- `init --from-contract`
-will skip these operations with a clear explanation rather than silently
-dropping them or pretending they're runnable.
+`needs_review=True` for a different reason: `init --from-contract` can't
+turn one into a tool yet, so it skips these operations with a clear
+explanation rather than silently dropping them or pretending they're
+runnable. On Postgres, the db adapter can call one listed by hand under
+its `procedures:` (see docs/configuration.md).
 """
 
 from __future__ import annotations
@@ -19,7 +19,10 @@ from legacy2mcp.adapters.db_dialects import ProcedureInfo, build_dialect
 from legacy2mcp.discovery.contract import ContractError, ContractField, ContractOperation, LegacyInterfaceContract
 from legacy2mcp.discovery.heuristics import looks_like_write
 
-_NO_ADAPTER_NOTE = "No runtime adapter supports stored procedures yet -- see docs/roadmap.md."
+_NOT_CONVERTED_NOTE = (
+    "init --from-contract can't convert stored procedures yet -- on Postgres, list it under a "
+    "db adapter's procedures: by hand (see docs/configuration.md)."
+)
 _SQL_TYPE_FALLBACK = "string"
 _INT_TYPES = {"int", "integer", "smallint", "bigint", "number", "numeric", "decimal"}
 _BOOL_TYPES = {"boolean", "bit"}
@@ -60,7 +63,7 @@ def _operation_from_procedure(proc: ProcedureInfo) -> ContractOperation:
         fields=fields,
         confidence="high",
         needs_review=True,
-        notes=[_NO_ADAPTER_NOTE],
+        notes=[_NOT_CONVERTED_NOTE],
     )
 
 

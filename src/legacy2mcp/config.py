@@ -169,13 +169,49 @@ class DbQuerySettings(BaseModel):
     max_rows: int = 200
 
 
+class DbProcedureSettings(BaseModel):
+    """One allowlisted stored procedure or function, exposed as a
+    `proc_<name>` tool. Only the name lives here: parameters, their
+    IN/OUT/INOUT modes and procedure-vs-function are read from the live
+    catalog at startup, the same way table columns are. The LLM only ever
+    supplies values for the IN/INOUT parameters -- it never names a
+    procedure."""
+
+    # The routine's name exactly as the catalog has it. Also the tool-name
+    # suffix, hence the plain-identifier rule (it's still quoted in the SQL).
+    name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    db_schema: str | None = Field(default=None, alias="schema")
+    description: str = ""
+    # We can't tell from the catalog what a procedure does, so every one
+    # counts as a write (hidden unless allow_write_operations: true) unless
+    # it's marked read_only here -- and a read_only call runs in a read-only
+    # transaction, so Postgres refuses any table write it attempts anyway.
+    read_only: bool = False
+    max_rows: int = 200  # caps a function's result set
+
+    model_config = {"populate_by_name": True}
+
+
 class DbAdapterSettings(BaseModel):
     dialect: Literal["postgres", "mssql", "oracle"]
     dsn_env: str
     allow_write_operations: bool = False
     tables: list[DbTableSettings] = Field(default_factory=list)
     queries: list[DbQuerySettings] = Field(default_factory=list)
+    procedures: list[DbProcedureSettings] = Field(default_factory=list)
     timeout_seconds: float = 15.0
+
+    @model_validator(mode="after")
+    def _check_procedures(self) -> DbAdapterSettings:
+        if self.procedures and self.dialect != "postgres":
+            raise ValueError(
+                f"procedures: is only supported for dialect 'postgres' so far, not '{self.dialect}'."
+            )
+        names = [p.name for p in self.procedures]
+        duplicates = sorted({n for n in names if names.count(n) > 1})
+        if duplicates:
+            raise ValueError(f"procedures: lists {', '.join(duplicates)} more than once.")
+        return self
 
     def resolve_dsn(self) -> str:
         value = os.environ.get(self.dsn_env)

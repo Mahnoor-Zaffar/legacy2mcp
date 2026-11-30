@@ -18,6 +18,11 @@ db_adapter.py builds all SQL (SELECT/INSERT for allowlisted tables,
 plus the config-supplied named queries) using only `:name` tokens, so
 query construction never depends on which dialect is in play -- only
 `execute_named()` does.
+
+Calling an allowlisted stored procedure is the one exception: the call
+syntax and the handling of OUT/INOUT parameters differ too much across
+drivers to share one statement shape, so each dialect builds its own
+call in `call_procedure()`. Only Postgres implements it so far.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 _PARAM_TOKEN = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
@@ -43,6 +49,16 @@ class ProcedureParamInfo:
     name: str
     sql_type: str
     mode: str  # "IN" / "OUT" / "INOUT", or "" if the catalog didn't say
+    has_default: bool = False  # only set by describe_procedure(); a defaulted IN can be left out
+
+    @property
+    def is_out(self) -> bool:
+        return self.mode.upper() == "OUT"
+
+    @property
+    def returns_value(self) -> bool:
+        """OUT and INOUT parameters both come back in the call's result."""
+        return self.mode.upper() in ("OUT", "INOUT")
 
 
 @dataclass
@@ -50,6 +66,11 @@ class ProcedureInfo:
     name: str
     kind: str  # "procedure" | "function"
     params: list[ProcedureParamInfo]
+
+
+class ProcedureLookupError(Exception):
+    """An allowlisted procedure can't be called as configured: it isn't in
+    the catalog, it's overloaded, or it has an unnamed parameter."""
 
 
 class DbDialect(ABC):
@@ -79,10 +100,10 @@ class DbDialect(ABC):
     @abstractmethod
     def introspect_stored_procedures(self, conn: Any, db_schema: str | None) -> list[ProcedureInfo]:
         """Live catalog read for `legacy2mcp discover`'s stored-procedure
-        import -- documentation only today: no adapter can *call* a stored
-        procedure yet (see docs/roadmap.md), so this exists purely to
-        capture what's there for a human to review in the generated
-        contract."""
+        import, capturing what's there for a human to review in the
+        generated contract. Calling one goes through describe_procedure()
+        and call_procedure() instead, for procedures listed under a db
+        adapter's `procedures:`."""
         raise NotImplementedError
 
     @abstractmethod
@@ -91,6 +112,30 @@ class DbDialect(ABC):
         and return the result rows as plain dicts. For statements with no
         result set (INSERT), returns []."""
         raise NotImplementedError
+
+    def describe_procedure(self, conn: Any, name: str, db_schema: str | None) -> ProcedureInfo:
+        """Catalog entry for exactly one allowlisted procedure or function,
+        with each parameter's mode and whether it has a default. Raises
+        ProcedureLookupError when there's no single, fully named match.
+        Not abstract: only Postgres implements stored-procedure calling so
+        far, and config validation stops a `procedures:` list on any other
+        dialect before this is reached."""
+        raise NotImplementedError(f"Stored-procedure calling is not implemented for the '{self.name}' dialect yet.")
+
+    def call_procedure(
+        self,
+        conn: Any,
+        proc: ProcedureInfo,
+        db_schema: str | None,
+        arguments: dict[str, Any],
+        read_only: bool,
+    ) -> list[dict[str, Any]]:
+        """Call `proc` (as returned by describe_procedure) with `arguments`,
+        keyed by parameter name, every value bound and never put in the SQL
+        text. Returns the result rows as plain dicts: for a procedure, at
+        most one row holding its OUT/INOUT values; for a function, its
+        result set. `read_only` asks the database itself to refuse writes."""
+        raise NotImplementedError(f"Stored-procedure calling is not implemented for the '{self.name}' dialect yet.")
 
     def quote_ident(self, identifier: str) -> str:
         return '"' + identifier.replace('"', '""') + '"'
@@ -178,6 +223,111 @@ class PostgresDialect(DbDialect):
             rows = self._rows_from_cursor(cur)
             conn.commit()
             return rows
+
+    def describe_procedure(self, conn: Any, name: str, db_schema: str | None) -> ProcedureInfo:
+        # Grouped by specific_name rather than routine_name so overloads
+        # stay apart instead of having their parameters merged. Defaults
+        # come from pg_proc.pronargdefaults (how many trailing input
+        # parameters have one): information_schema.parameters only shows
+        # parameter_default to the routine's owner, so a role with just
+        # EXECUTE would see every parameter as required.
+        sql = (
+            "SELECT r.specific_name, r.routine_type, p.ordinal_position, p.parameter_name, "
+            "  p.data_type, p.parameter_mode, pp.pronargdefaults "
+            "FROM information_schema.routines r "
+            "JOIN pg_catalog.pg_proc pp ON pp.proname || '_' || pp.oid = r.specific_name "
+            "LEFT JOIN information_schema.parameters p "
+            "  ON r.specific_name = p.specific_name AND r.specific_schema = p.specific_schema "
+            "WHERE r.routine_schema = %(schema)s AND r.routine_name = %(name)s "
+            "  AND r.routine_type IN ('PROCEDURE', 'FUNCTION') "
+            "ORDER BY r.specific_name, p.ordinal_position"
+        )
+        schema = db_schema or "public"
+        with conn.cursor() as cur:
+            cur.execute(sql, {"schema": schema, "name": name})
+            rows = cur.fetchall()
+        conn.commit()
+
+        overloads: dict[str, ProcedureInfo] = {}
+        default_counts: dict[str, int] = {}
+        for specific_name, routine_type, position, param_name, data_type, mode, n_defaults in rows:
+            proc = overloads.get(specific_name)
+            if proc is None:
+                kind = "function" if routine_type == "FUNCTION" else "procedure"
+                proc = overloads[specific_name] = ProcedureInfo(name=name, kind=kind, params=[])
+                default_counts[specific_name] = n_defaults or 0
+            if position is None:
+                continue  # a routine with no parameters at all
+            if not param_name:
+                raise ProcedureLookupError(
+                    f"'{schema}.{name}' has an unnamed parameter at position {position}; "
+                    f"only procedures whose parameters all have names can be called."
+                )
+            proc.params.append(
+                ProcedureParamInfo(name=param_name, sql_type=data_type or "", mode=(mode or "IN").upper())
+            )
+
+        if not overloads:
+            raise ProcedureLookupError(f"'{schema}.{name}' was not found in the live catalog.")
+        if len(overloads) > 1:
+            raise ProcedureLookupError(
+                f"'{schema}.{name}' is overloaded ({len(overloads)} signatures); calling an "
+                f"overloaded procedure isn't supported yet."
+            )
+        [(specific_name, proc)] = overloads.items()
+        n_defaults = default_counts[specific_name]
+        if n_defaults:
+            for param in [p for p in proc.params if not p.is_out][-n_defaults:]:
+                param.has_default = True
+        return proc
+
+    def call_procedure(
+        self,
+        conn: Any,
+        proc: ProcedureInfo,
+        db_schema: str | None,
+        arguments: dict[str, Any],
+        read_only: bool,
+    ) -> list[dict[str, Any]]:
+        # Named notation (`"param" => value`) so leaving out a defaulted IN
+        # parameter is safe and argument order can't be mixed up. Bind keys
+        # are generated (p0, p1, ...), so no catalog name reaches a
+        # placeholder; identifiers go through quote_ident() and have any `%`
+        # doubled, since psycopg reads `%` in the SQL text as a placeholder.
+        # A procedure's OUT parameters take a literal NULL slot (Postgres
+        # 14+ requires one); a function's OUT parameters are result columns
+        # and aren't passed at all.
+        call_args: list[str] = []
+        binds: dict[str, Any] = {}
+        for param in proc.params:
+            ident = _pg_escape_percent(self.quote_ident(param.name))
+            if param.is_out:
+                if proc.kind == "procedure":
+                    call_args.append(f"{ident} => NULL")
+                continue
+            if param.name not in arguments:
+                continue
+            key = f"p{len(binds)}"
+            binds[key] = _pg_bind_value(param.sql_type, arguments[param.name])
+            call_args.append(f"{ident} => %({key})s")
+
+        target = _pg_escape_percent(self.qualify(proc.name, db_schema or "public"))
+        verb = "CALL" if proc.kind == "procedure" else "SELECT * FROM"
+        sql = f"{verb} {target}({', '.join(call_args)})"
+
+        try:
+            with conn.cursor() as cur:
+                if read_only:
+                    cur.execute("SET TRANSACTION READ ONLY")
+                cur.execute(sql, binds)
+                rows = self._rows_from_cursor(cur)
+            conn.commit()
+        except Exception:
+            # Leave the cached connection usable: a failed statement aborts
+            # the whole Postgres transaction until it's rolled back.
+            conn.rollback()
+            raise
+        return rows
 
 
 class SqlServerDialect(DbDialect):
@@ -339,6 +489,31 @@ class OracleDialect(DbDialect):
         rows = self._rows_from_cursor(cur)
         conn.commit()
         return rows
+
+
+def _pg_escape_percent(text: str) -> str:
+    return text.replace("%", "%%")
+
+
+def _pg_bind_value(sql_type: str, value: Any) -> Any:
+    """Postgres picks the procedure to call from the bound values' types,
+    without the assignment casts an INSERT would get, so a mismatch reads
+    as "procedure ... does not exist". psycopg binds a Python float as
+    double precision, which doesn't cast implicitly to numeric or real,
+    and can't bind a dict at all. Those cases are bound as the parameter's
+    own type instead (psycopg is only imported for the ones that need it)."""
+    sql_type = sql_type.strip().lower()
+    if isinstance(value, float) and sql_type in ("numeric", "decimal"):
+        return Decimal(repr(value))
+    if isinstance(value, float) and sql_type == "real":
+        from psycopg.types.numeric import Float4
+
+        return Float4(value)
+    if isinstance(value, (dict, list)) and sql_type in ("json", "jsonb"):
+        from psycopg.types.json import Json, Jsonb
+
+        return Jsonb(value) if sql_type == "jsonb" else Json(value)
+    return value
 
 
 _DIALECTS: dict[str, type[DbDialect]] = {

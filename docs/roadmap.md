@@ -208,11 +208,13 @@ milestone by milestone in [v2-gap-analysis.md](v2-gap-analysis.md):
   captures queue descriptions into a contract today; this is the
   still-missing runtime half that would let `init --from-contract` turn
   one into an actual tool.
-- **Stored-procedure calling** (`type: db`, extended): `legacy2mcp
-  discover --stored-procs` already reads a live procedure/function catalog
-  into a contract; calling one at runtime -- with the same named,
-  parameterized-only posture the `db` adapter already uses for tables and
-  queries -- is still future work.
+- **Stored-procedure calling, the rest of it** (`type: db`, extended): the
+  `db` adapter can call a Postgres procedure or function listed under
+  `procedures:` (see [configuration.md](configuration.md)). Still to do:
+  SQL Server (`{call proc(?, ?)}` via pyodbc) and Oracle
+  (`cursor.callproc()` with bind variables for OUT parameters), overloaded
+  procedures, and letting `init --from-contract` turn a `discover
+  --stored-procs` contract into a `procedures:` list instead of skipping it.
 - Multi-step workflow composition with human-in-the-loop approval
   gates (chain several tools into one guarded operation).
 - OpenTelemetry tracing export (spans per tool call) alongside the
