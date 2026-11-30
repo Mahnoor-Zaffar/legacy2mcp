@@ -376,9 +376,18 @@ def _cmd_discover(args: argparse.Namespace) -> None:
         try:
             config_dict, todos = classify.build_config_from_contract(contract)
         except ContractError as exc:
-            # Not every contract is runnable yet (db_proc/queue-only, say)
+            # Not every contract is runnable yet (db_proc-only, say)
             # -- that's not a discover failure, just nothing to demo.
             print(f"Skipping the demo -- {exc}", file=sys.stderr)
+            return
+        if config_dict["adapters"][0]["type"] == "queue" and not _config_is_runnable(config_dict):
+            # Every queue tool call would fail without a broker to talk to.
+            url_env = config_dict["adapters"][0]["config"]["url_env"]
+            print(
+                f"Skipping the demo -- set {url_env} to your broker's URL, then run "
+                f"`legacy2mcp demo --from-contract {out_path}`.",
+                file=sys.stderr,
+            )
             return
 
         app_config = Legacy2McpConfig.model_validate(config_dict)
@@ -788,6 +797,8 @@ def _cmd_init(args: argparse.Namespace) -> None:
         tool_count = len(adapter_settings["endpoints"])
     elif adapter_type == "db":
         tool_count = len(adapter_settings["tables"])
+    elif adapter_type == "queue":
+        tool_count = len(adapter_settings["queues"])
     else:
         tool_count = 1
 
@@ -821,6 +832,9 @@ def _config_is_runnable(config: dict) -> bool:
     if adapter_type == "db":
         dsn_env = settings.get("dsn_env")
         return bool(dsn_env and os.environ.get(dsn_env))
+    if adapter_type == "queue":
+        url_env = settings.get("url_env")
+        return bool(url_env and os.environ.get(url_env))
     return False
 
 

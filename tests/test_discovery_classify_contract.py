@@ -47,10 +47,10 @@ def test_skipped_operations_produce_todos_not_silent_drops():
 
 
 def test_mixed_invocable_source_kinds_rejected():
-    # Not reachable today since "rest" is the only invocable kind, but the
-    # guard must still hold if a second invocable kind is added later --
-    # exercise it directly against the internal set rather than waiting
-    # for that to happen.
+    # Not reachable today (rest + queue is handled by skipping the queue
+    # operations), but the guard must still hold for any other pair of
+    # invocable kinds added later -- exercise it directly against the
+    # internal set rather than waiting for that to happen.
     import legacy2mcp.discovery.classify as classify_module
 
     original = classify_module._INVOCABLE_SOURCE_KINDS
@@ -64,6 +64,65 @@ def test_mixed_invocable_source_kinds_rejected():
             build_config_from_contract(contract)
     finally:
         classify_module._INVOCABLE_SOURCE_KINDS = original
+
+
+def _queue_op(name, side_effect, fields=(), **kwargs) -> ContractOperation:
+    return ContractOperation(
+        name=name, source_kind="queue", queue_name=name, side_effect=side_effect, fields=list(fields), **kwargs
+    )
+
+
+def test_queue_contract_builds_a_queue_config_with_writes_off():
+    contract = _contract(
+        _queue_op(
+            "order-events",
+            "write",
+            [
+                ContractField(name="orderId", location="body", type="integer", required=True),
+                ContractField(name="status", location="body", type="string", needs_review=True),
+            ],
+            description="Order status changes.",
+        ),
+        _queue_op("audit-log", "read"),
+        _queue_op("commands", "unknown"),
+    )
+    config, todos = build_config_from_contract(contract)
+
+    adapter = config["adapters"][0]
+    assert adapter["type"] == "queue"
+    assert adapter["config"]["broker"] == "rabbitmq"
+    assert adapter["config"]["url_env"] == "LEGACY_AMQP_URL"
+    assert adapter["config"]["allow_write_operations"] is False
+    by_name = {q["name"]: q for q in adapter["config"]["queues"]}
+    assert by_name["order-events"]["direction"] == "write"
+    assert by_name["order-events"]["description"] == "Order status changes."
+    assert by_name["order-events"]["fields"] == [
+        {"name": "orderId", "type": "integer", "required": True},
+        {"name": "status", "type": "string", "required": False},
+    ]
+    assert by_name["audit-log"]["direction"] == "read"
+    assert by_name["commands"]["direction"] == "both"  # unknown -> both tools
+    assert any("LEGACY_AMQP_URL" in t for t in todos)
+    assert any("2 queue(s) can be published to" in t for t in todos)
+    assert any("'status' on queue 'order-events'" in t for t in todos)
+
+    settings = Legacy2McpConfig.model_validate(config).adapters[0].queue_settings()
+    assert [q.name for q in settings.queues] == ["order-events", "audit-log", "commands"]
+
+
+def test_mixed_rest_and_queue_contract_converts_rest_and_skips_queues_with_a_todo():
+    contract = _contract(
+        ContractOperation(name="get_order", source_kind="rest", method="GET", path="/orders"),
+        _queue_op("order-events", "write", notes=["No runtime adapter supports queues yet."]),
+    )
+    config, todos = build_config_from_contract(contract)
+
+    assert config["adapters"][0]["type"] == "rest"
+    assert [e["name"] for e in config["adapters"][0]["config"]["endpoints"]] == ["get_order"]
+    [todo] = [t for t in todos if "order-events" in t]
+    assert "also has REST operations" in todo
+    assert "--queue-config" in todo
+    assert "No runtime adapter" not in todo  # a stale note from an old contract isn't repeated
 
 
 def test_no_invocable_operations_raises_with_clear_message():

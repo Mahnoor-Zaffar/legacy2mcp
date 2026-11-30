@@ -119,6 +119,64 @@ A production-shaped template lives at
 > running against a real backend, same caveat as the SOAP adapter's
 > write-verb heuristic (see [security.md](security.md)).
 
+## Point it at a RabbitMQ queue
+
+```bash
+pip install "legacy2mcp[queue]"   # adds pika
+```
+
+```yaml
+# config.yaml
+adapters:
+  - id: orders_mq
+    type: queue
+    config:
+      broker: rabbitmq
+      url_env: ORDERS_AMQP_URL      # amqp(s)://user:pass@host/vhost, never in the YAML
+      allow_write_operations: false
+      timeout_seconds: 5
+      max_body_bytes: 65536
+      queues:                       # same shape as discover --queue-config
+        - name: order-events
+          direction: both           # read -> peek, write -> publish, both -> both
+          max_messages: 10
+          fields:
+            - { name: orderId, type: integer, required: true }
+            - { name: status, type: string }
+```
+
+Each queue gets fixed tools; none of them takes a queue name, so the LLM can only reach
+the queues listed here:
+
+- **`orders_mq_peek_order_events`** (read-only, for `read` and `both` queues) returns up to
+  `max_messages` waiting messages and puts every one back on the queue:
+
+  ```text
+  orders_mq_peek_order_events {"max_messages": 2}
+  -> {"messages": [{"body": {"orderId": 1001, "status": "paid"}, "headers": {}, "redelivered": false},
+                   {"body": {"orderId": 1002}, "headers": {}, "redelivered": false}],
+      "count": 2, "truncated": true}
+  ```
+
+  `truncated` is true when the peek stopped at its limit, so more messages may be waiting. A
+  body that is valid JSON comes back parsed, anything else as text; a body over
+  `max_body_bytes` is cut short and flagged `"body_truncated": true`. Peeked messages come
+  back marked `redelivered` -- see [security.md](security.md#queue-adapter-rabbitmq) for what
+  a peek does to a live queue.
+- **`orders_mq_publish_order_events`** (a write, for `write` and `both` queues) only exists
+  with `allow_write_operations: true`. Its arguments are the queue's `fields`, sent as one
+  JSON message through the default exchange:
+
+  ```text
+  orders_mq_publish_order_events {"orderId": 1001, "status": "paid"}
+  -> {"published": true, "message_id": "429f1fc4b9b44fa598cf8b8a878440b2"}
+  ```
+
+Every call opens its own connection and closes it when done. `legacy2mcp init
+--from-contract` turns a `discover --queue-config` contract into this config, with
+`url_env: LEGACY_AMQP_URL` and writes off. A template lives at
+[`examples/queue/config.template.yaml`](../examples/queue/config.template.yaml).
+
 ## Configuration reference
 
 | Key | Default | Meaning |
@@ -130,7 +188,7 @@ A production-shaped template lives at
 | `server.path` | `/mcp` | `http` only: the MCP endpoint's path |
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
-| `adapters[].type` | — | `soap`, `db`, or `rest` (implemented); `queue` is on the roadmap |
+| `adapters[].type` | — | `soap`, `db`, `rest`, or `queue` (RabbitMQ) |
 
 **SOAP adapter config:**
 
@@ -172,6 +230,20 @@ A production-shaped template lives at
 | `adapters[].config.endpoints[].params[].enum` | unset | a closed set of allowed values, enforced by schema validation — not just descriptive |
 | `adapters[].config.endpoints[].write` | `false` | gates this endpoint behind `allow_write_operations` |
 | `adapters[].config.endpoints[].confidence` / `.error_codes` / `.needs_review` | unset / `[]` / `false` | only ever populated by `legacy2mcp discover` + `init --from-contract` — how much to trust the finding, known error responses, and whether a human should look at it |
+
+**Queue adapter config:**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `adapters[].config.broker` | `rabbitmq` | the only broker so far |
+| `adapters[].config.url_env` | — | env var holding the broker URL (`amqp(s)://user:pass@host/vhost`) |
+| `adapters[].config.allow_write_operations` | `false` | expose the publish tools |
+| `adapters[].config.timeout_seconds` | `5` | connect/socket timeout, and the longest a peek runs |
+| `adapters[].config.max_body_bytes` | `65536` | largest body a publish sends; longer peeked bodies are cut short |
+| `adapters[].config.queues[].name` / `.description` | — | one allowlisted queue |
+| `adapters[].config.queues[].direction` | `both` | `read` (peek tool), `write` (publish tool), or `both` |
+| `adapters[].config.queues[].max_messages` | `10` | most messages one peek returns |
+| `adapters[].config.queues[].fields[].name` / `.type` / `.required` / `.description` | — / `string` / `false` | the publish tool's arguments; `type` is `string`, `integer`, `number`, `boolean`, `object`, or `array` |
 
 **Security config:**
 

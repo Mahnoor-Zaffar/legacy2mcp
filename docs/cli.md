@@ -189,14 +189,20 @@ A few things worth knowing:
   HTML page, for a page `--webpage-url` can't reach: one behind a login,
   saved with the browser's "Save As" or captured by another tool. See
   [below](#a-saved-html-page---html-file).
-- **Stored procedures and queue descriptions are documented, not runnable
-  yet.** `--stored-procs` and `--queue-config` still produce real contract
-  entries -- there's no adapter to actually *call* either today (see
-  [docs/roadmap.md](roadmap.md)), so `init --from-contract` skips them
-  with a clear TODO rather than pretending they work. Same reason
-  `discover`'s auto-demo (above) has nothing to launch for a contract made
-  up only of those -- it says so and just exits with the contract already
-  written, rather than failing the whole command.
+- **Queue descriptions become a `queue` (RabbitMQ) config.** `init
+  --from-contract` turns a `--queue-config` contract into a `type: queue`
+  adapter with `url_env: LEGACY_AMQP_URL` and writes off (see
+  [configuration.md](configuration.md#point-it-at-a-rabbitmq-queue)).
+  `discover`'s auto-demo for it waits until that variable is set. A
+  contract that mixes REST and queue operations converts the REST ones and
+  skips the queues with a TODO to convert them in their own run.
+- **Stored procedures are documented, not runnable yet.** `--stored-procs`
+  still produces real contract entries -- there's no adapter to actually
+  *call* one today (see [docs/roadmap.md](roadmap.md)), so `init
+  --from-contract` skips them with a clear TODO rather than pretending they
+  work. Same reason `discover`'s auto-demo (above) has nothing to launch
+  for a contract made up only of those -- it says so and just exits with
+  the contract already written, rather than failing the whole command.
 - **Every generated server also gets a `describe_capabilities` tool** for
   free -- a connected agent can call it to ask "what can this system do?"
   (every tool's description, side effect, confidence, required fields,

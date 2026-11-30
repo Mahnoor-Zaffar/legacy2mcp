@@ -25,6 +25,7 @@ from mcp.server.stdio import stdio_server
 
 from legacy2mcp.adapters.base import AdapterError, BaseAdapter, ToolDefinition
 from legacy2mcp.adapters.db_adapter import DbAdapter
+from legacy2mcp.adapters.queue_adapter import QueueAdapter
 from legacy2mcp.adapters.rest_adapter import RestAdapter
 from legacy2mcp.adapters.soap_adapter import SoapAdapter
 from legacy2mcp.capabilities import build_describe_capabilities_entry
@@ -44,11 +45,7 @@ def build_adapter(adapter_config: AdapterConfig) -> BaseAdapter:
     if adapter_config.type == "rest":
         return RestAdapter(adapter_config.id, adapter_config.rest_settings())
     if adapter_config.type == "queue":
-        raise NotImplementedError(
-            f"Adapter type 'queue' is on the roadmap (see docs/roadmap.md) "
-            f"but not implemented in this version of legacy2mcp. "
-            f"Adapter '{adapter_config.id}' cannot be started."
-        )
+        return QueueAdapter(adapter_config.id, adapter_config.queue_settings())
     raise ValueError(f"Unknown adapter type: '{adapter_config.type}'")
 
 

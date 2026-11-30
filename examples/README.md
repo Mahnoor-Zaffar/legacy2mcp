@@ -79,3 +79,19 @@ legacy2mcp inspect --config config.yaml
 
 See [the CLI guide](../docs/cli.md#generate-a-config-automatically) for the
 full `legacy2mcp init` flags.
+
+## Queues (RabbitMQ)
+
+| File | What it shows |
+|------|---------------|
+| [`queue/config.template.yaml`](queue/config.template.yaml) | **Production-shaped template**: RabbitMQ queues with read-only peek tools, publish tools kept off until `allow_write_operations: true`, and audit logging |
+
+```bash
+pip install "legacy2mcp[queue]"
+docker run -d --rm -p 5672:5672 rabbitmq:3-alpine   # a local broker to try it on
+export ORDERS_AMQP_URL=amqp://guest:guest@localhost:5672/
+legacy2mcp inspect --config examples/queue/config.template.yaml
+```
+
+The adapter never creates a queue, so declare `order-events` on the broker
+first (for example from the RabbitMQ management UI) before calling a tool.

@@ -26,10 +26,16 @@ from legacy2mcp.discovery.llm import OpenAiLlmClient
 from legacy2mcp.discovery.scan import DbFinding, RouteFinding, ScanResult, SoapFinding
 
 # source_kind values that `init --from-contract` can actually turn into a
-# runnable adapter today. db_proc/queue have no runtime adapter yet (see
-# docs/roadmap.md) -- their contract entries are documentation only, and
-# get skipped with an explanatory TODO rather than silently dropped.
-_INVOCABLE_SOURCE_KINDS = {"rest"}
+# runnable adapter today. db_proc has no runtime adapter yet (see
+# docs/roadmap.md) -- its contract entries are documentation only, and get
+# skipped with an explanatory TODO rather than silently dropped.
+_INVOCABLE_SOURCE_KINDS = {"rest", "queue"}
+
+# What a queue contract's side_effect says about the queue's direction.
+# "unknown" (the contract's spelling of `direction: both`) gets both tools.
+_SIDE_EFFECT_TO_QUEUE_DIRECTION = {"read": "read", "write": "write"}
+_QUEUE_FIELD_TYPES = ("string", "integer", "number", "boolean", "object", "array")
+_QUEUE_URL_ENV = "LEGACY_AMQP_URL"
 
 
 def build_config(
@@ -354,6 +360,18 @@ def build_config_from_contract(contract: LegacyInterfaceContract) -> tuple[dict,
         todos.append(f"Skipped '{op.name}' ({op.source_kind}): {reason}.")
 
     kinds_present = {op.source_kind for op in invocable}
+    if {"rest", "queue"} <= kinds_present:
+        # One adapter per run: the REST operations still convert, and the
+        # queue ones are left for a separate run rather than failing both.
+        for op in invocable:
+            if op.source_kind == "queue":
+                todos.append(
+                    f"Skipped '{op.name}' (queue): this contract also has REST operations, and "
+                    f"`init --from-contract` builds one adapter per run. Put the queues in their "
+                    f"own `discover --queue-config` contract and convert that separately."
+                )
+        invocable = [op for op in invocable if op.source_kind != "queue"]
+        kinds_present.discard("queue")
     if len(kinds_present) > 1:
         raise ContractError(
             f"This contract mixes invocable source kinds {sorted(kinds_present)} -- "
@@ -363,8 +381,10 @@ def build_config_from_contract(contract: LegacyInterfaceContract) -> tuple[dict,
     if not invocable:
         raise ContractError(
             "This contract has no operations `init --from-contract` can turn into a runnable "
-            "tool yet (db_proc/queue have no runtime adapter -- see docs/roadmap.md)."
+            "tool yet (db_proc has no runtime adapter -- see docs/roadmap.md)."
         )
+    if kinds_present == {"queue"}:
+        return _queue_config_from_contract(invocable, todos)
 
     names = _dedupe_names(invocable)
     endpoints = []
@@ -395,6 +415,61 @@ def build_config_from_contract(contract: LegacyInterfaceContract) -> tuple[dict,
                     "base_url": resolved_base_url,
                     "allow_write_operations": False,
                     "endpoints": endpoints,
+                },
+            }
+        ],
+        "security": {"audit": {"enabled": True, "path": "./legacy2mcp-audit.log"}},
+    }
+    return config, todos
+
+
+def _queue_config_from_contract(operations: list[ContractOperation], todos: list[str]) -> tuple[dict, list[str]]:
+    """A `type: queue` (RabbitMQ) config from a `discover --queue-config`
+    contract. The broker URL's variable is a placeholder name and writes
+    stay off, so nothing can be published until someone opts in."""
+    queues = []
+    for op in operations:
+        name = op.queue_name or op.name
+        fields = []
+        for f in op.fields:
+            entry: dict = {
+                "name": f.name,
+                "type": f.type if f.type in _QUEUE_FIELD_TYPES else "string",
+                "required": f.required,
+            }
+            if f.description:
+                entry["description"] = f.description
+            fields.append(entry)
+            if f.needs_review:
+                todos.append(f"Review field '{f.name}' on queue '{name}' -- flagged needs_review by the contract.")
+        queue: dict = {"name": name, "direction": _SIDE_EFFECT_TO_QUEUE_DIRECTION.get(op.side_effect, "both")}
+        if op.description:
+            queue["description"] = op.description
+        queue["fields"] = fields
+        queues.append(queue)
+
+    publishable = sum(1 for q in queues if q["direction"] in ("write", "both"))
+    if publishable:
+        todos.append(
+            f"{publishable} queue(s) can be published to. Publishing is a write, so their publish "
+            f"tools stay hidden unless you set allow_write_operations: true."
+        )
+    todos.append(
+        f"Set the {_QUEUE_URL_ENV} environment variable to your broker's amqp(s):// URL before running "
+        f"`legacy2mcp run` (url_env just names the variable, never the value)."
+    )
+
+    config = {
+        "server": {"name": "legacy-mcp"},
+        "adapters": [
+            {
+                "id": "legacy",
+                "type": "queue",
+                "config": {
+                    "broker": "rabbitmq",
+                    "url_env": _QUEUE_URL_ENV,
+                    "allow_write_operations": False,
+                    "queues": queues,
                 },
             }
         ],

@@ -12,10 +12,8 @@ pretending to auto-discover: `confidence="medium"`, same as a curated
 Postman collection, and `needs_review=False` only for fields the author
 actually typed -- an untyped field stays flagged.
 
-Like stored procedures, no legacy2mcp adapter can connect to a queue and
-exchange messages yet (the `queue` adapter type is accepted in config.py's
-schema but unimplemented -- see docs/roadmap.md), so every operation here
-also carries that note.
+`init --from-contract` turns these operations into a `type: queue` adapter
+config (RabbitMQ), whose `queues:` list takes this same shape.
 
 Expected file shape (YAML):
 
@@ -39,7 +37,6 @@ import yaml
 
 from legacy2mcp.discovery.contract import ContractError, ContractField, ContractOperation, LegacyInterfaceContract
 
-_NO_ADAPTER_NOTE = "No runtime adapter supports queues yet -- see docs/roadmap.md."
 _VALID_TYPES = {"string", "integer", "number", "boolean", "object", "array"}
 _DIRECTION_TO_SIDE_EFFECT = {"read": "read", "write": "write", "both": "unknown"}
 
@@ -76,7 +73,6 @@ def _operation_from_queue(entry: dict) -> ContractOperation:
         fields=fields,
         confidence="medium",
         needs_review=any(f.needs_review for f in fields),
-        notes=[_NO_ADAPTER_NOTE],
     )
 
 

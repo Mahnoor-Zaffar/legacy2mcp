@@ -86,11 +86,10 @@
   becomes runnable.
 - **`legacy2mcp init --from-contract`** -- ✅ shipped: turns a reviewed
   contract into the same `config.yaml` the other `init` paths produce.
-  Only REST-shaped operations are runnable today -- stored-procedure and
-  queue findings are still captured in the contract for documentation, but
-  get skipped with an explanatory TODO rather than silently dropped, since
-  no adapter can call them yet (see Queue adapter and stored-procedure
-  support below).
+  REST and queue (RabbitMQ) operations are runnable today -- stored-procedure
+  findings are still captured in the contract for documentation, but get
+  skipped with an explanatory TODO rather than silently dropped, since no
+  adapter can call them yet (see stored-procedure support below).
 - **`describe_capabilities`** -- ✅ shipped: every generated MCP server now
   exposes one extra, always-on, read-only meta-tool so a connected agent
   can ask "what can this system do?" (every other tool's description,
@@ -148,8 +147,9 @@
   written, if it has anything invocable, `discover` also writes a
   runnable `config.yaml`, starts the test-chat server, and prints the
   MCP client connection snippet (below). A contract with nothing
-  invocable (stored-procs/queue-only) skips the demo with a message
-  rather than failing.
+  invocable (stored-procs only) skips the demo with a message
+  rather than failing, and so does a queue contract until its broker
+  URL variable is set.
 - **A ready-to-paste MCP client connection snippet**
   (`legacy2mcp/client_snippet.py`) -- ✅ shipped: printed by `init`,
   `demo`, and `discover` right after a runnable `config.yaml` exists --
@@ -196,11 +196,13 @@ milestone by milestone in [v2-gap-analysis.md](v2-gap-analysis.md):
 
 ## Unscheduled ideas
 
-- **Queue adapter** (`type: queue`): publish/subscribe tools for
-  Kafka, RabbitMQ, SQS. `legacy2mcp discover --queue-config` already
-  captures queue descriptions into a contract today; this is the
-  still-missing runtime half that would let `init --from-contract` turn
-  one into an actual tool.
+- **Queue adapter, the rest of it** (`type: queue`): RabbitMQ publish and
+  peek tools ship today (see [configuration.md](configuration.md#point-it-at-a-rabbitmq-queue)),
+  and `init --from-contract` turns a `discover --queue-config` contract
+  into one. Still to do: Kafka peek (a throwaway consumer group with no
+  commits), SQS, named exchanges, and consuming for real (ack/commit) as a
+  write behind `allow_write_operations`. Streaming subscriptions are out
+  of scope for request/response tools.
 - **Stored-procedure calling** (`type: db`, extended): `legacy2mcp
   discover --stored-procs` already reads a live procedure/function catalog
   into a contract; calling one at runtime -- with the same named,

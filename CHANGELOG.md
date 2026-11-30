@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Queue adapter for RabbitMQ** (`type: queue`, `pip install
+  "legacy2mcp[queue]"`): each queue listed in config gets a read-only
+  `peek_<queue>` tool, which returns up to `max_messages` waiting messages
+  and requeues every one, and a `publish_<queue>` tool that sends the
+  tool's arguments as a JSON message and only exists with
+  `allow_write_operations: true`. No tool takes a queue name. `init
+  --from-contract` now turns a `discover --queue-config` contract into
+  this config (#9).
+
 ## [0.7.0] - 2026-11-29
 
 ### Added

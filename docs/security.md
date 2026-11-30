@@ -34,6 +34,48 @@ Postgres (see `src/legacy2mcp/adapters/db_dialects.py`) -- review the
 generated `inspect` output against your actual schema before trusting
 it in production.
 
+## Queue adapter (RabbitMQ)
+
+1. **The LLM never names a queue.** Each queue listed under `queues:`
+   gets fixed `peek_<queue>` / `publish_<queue>` tools, and no tool takes
+   a queue, exchange or routing key as an argument, so a queue that isn't
+   in config can't be reached. Tool inputs use `additionalProperties:
+   false`.
+2. **Publishing is a write.** A publish tool only exists when the
+   adapter sets `allow_write_operations: true`, and only for queues with
+   `direction: write` or `both`. The body is the tool's arguments as one
+   JSON object, checked against the queue's `fields` and capped at
+   `max_body_bytes`. It goes through the default exchange with the queue
+   name as the routing key, using publisher confirms and `mandatory`, so
+   a message for a queue that doesn't exist on the broker is reported as
+   an error rather than dropped. The adapter never declares (creates) a
+   queue.
+3. **Peek doesn't consume, but it isn't invisible.** A peek takes up to
+   `max_messages` messages with `basic_get(auto_ack=False)` and then
+   returns all of them with `basic_nack(multiple=True, requeue=True)`
+   (closing the connection would requeue them too, if the call fails
+   partway). The queue keeps the same messages in the same order, but:
+   - while a peek runs (at most `timeout_seconds`), those messages are
+     hidden from live consumers;
+   - every peeked message is marked `redelivered`, which a consumer may
+     read as "this may have been processed before";
+   - on a quorum queue with a `delivery-limit`, a requeue can count as
+     a delivery, so repeated peeks could dead-letter a message.
+
+   Leave `direction: write` on a queue where any of this matters.
+   Consuming for real (acking a message off the queue) is not offered.
+4. **Every call is bounded.** It opens its own connection, does one
+   operation, and closes it. Connect, socket and peek time are limited
+   by `timeout_seconds`; there are no background consumers.
+5. **The broker URL never lives in the config file.** It's read from the
+   environment variable named in `url_env` when a call is made, and error
+   messages name that variable, never the URL (which carries the
+   password).
+
+What it does *not* do yet: Kafka and SQS, named exchanges, message
+properties beyond `content_type`, `message_id` and persistence, and TLS
+options beyond what an `amqps://` URL gives pika by default.
+
 ## REST adapter + `legacy2mcp init`
 
 1. **There is no live schema for a plain REST API** the way there is a
@@ -219,11 +261,11 @@ call the tools, so:
 ## Data flow and privacy
 
 - **No telemetry.** legacy2mcp collects no usage data and phones home to nothing. Every network call it makes is one you configured it to make — verified by checking every outbound HTTP call site in the source before writing this sentence.
-- **Adapter calls go exactly where you pointed them, nowhere else.** SOAP calls go to your `wsdl_url`, DB calls go to your `dsn_env` connection, REST calls go to your `base_url`.
+- **Adapter calls go exactly where you pointed them, nowhere else.** SOAP calls go to your `wsdl_url`, DB calls go to your `dsn_env` connection, REST calls go to your `base_url`, queue calls go to the broker in your `url_env`.
 - **`legacy2mcp init`'s discovery calls are scoped to what you gave it.** The WSDL path only contacts the URL you passed. The REST path probes the usual OpenAPI/Swagger locations under that URL. `--webpage-url` crawls same-site pages from the URL you passed, bounded by `--max-pages` and `--max-depth`; `--html-file` reads the file you passed and makes no network call. `--db-dialect` connects to the DSN in the environment variable named by `--db-dsn-env` and reads only the system catalog (table and column names); it selects no rows, writes nothing, and records the variable's name, never the DSN. Both the REST and webpage paths follow HTTP redirects, so a server that redirects can send a request to another host. The GitHub/source-code path clones the repo you specify and parses it locally with `ast` — nothing from it is ever executed.
 - **The optional LLM-assist step sends only already-detected, ambiguous fragments — never your repo.** It only runs on the GitHub/source-code path of `legacy2mcp init`, only if you provide an API key, and only sends the specific route names/paths/params the static scan already flagged as ambiguous, not a dump of your source. Skip it entirely with `--scan-only`.
 - **`legacy2mcp discover` reads local files, except `--stored-procs` and `--webpage-url`.** Postman, OpenAPI, HAR, queue and `--html-file` sources never touch the network — they read a file you passed. `--stored-procs` connects to the DSN in the env var you named, the same way the `db` adapter does, only to read the procedure/function catalog. `--webpage-url` fetches the URL you passed and same-site pages linked from it, following HTTP redirects. No raw secret or sampled value is ever written into the resulting `contract.yaml` — see [docs/security.md](security.md).
-- **Secrets never live in `config.yaml`.** Passwords, DSNs, and API tokens are all referenced by environment-variable name (`password_env`, `dsn_env`, `token_env`) and read at runtime — the YAML stays safe to commit.
+- **Secrets never live in `config.yaml`.** Passwords, DSNs, broker URLs and API tokens are all referenced by environment-variable name (`password_env`, `dsn_env`, `url_env`, `token_env`) and read at runtime — the YAML stays safe to commit.
 - **The audit log stays local and is not encrypted at rest.** Every tool call is appended as one JSON line to `security.audit.path`. Arguments are logged as-is — there's no PII redaction; see [docs/security.md](security.md) for the full list of what the audit log does and doesn't do.
 
 
