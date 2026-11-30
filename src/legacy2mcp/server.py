@@ -132,11 +132,15 @@ class Legacy2McpApp:
         """The audit identity of the caller behind one MCP request: `stdio:<role>`
         from authorization.stdio_role, `http:<role>` from the token the HTTP
         request carried (BearerTokenMiddleware put its label in the request's
-        state), or "unknown" when there is no role, as before roles existed."""
+        state), or "unknown" when there is no role, as before roles existed.
+        stdio_role is used only when the server really runs over stdio, so an
+        HTTP call that somehow carries no request is never given that role."""
         request = getattr(ctx, "request", None)
         if request is None:
             role = self.config.authorization.stdio_role
-            return f"stdio:{role}" if role else "unknown"
+            if role and self.config.server.transport == "stdio":
+                return f"stdio:{role}"
+            return "unknown"
         state = getattr(request, "scope", {}).get("state") or {}
         role = state.get(ROLE_STATE_KEY)
         return f"http:{role}" if role else "unknown"

@@ -264,6 +264,19 @@ async def test_over_stdio_the_role_is_stdio_role_in_every_audit_line(tmp_path):
     assert {line["identity"] for line in lines} == {"stdio:operator"}
 
 
+@pytest.mark.asyncio
+async def test_an_http_server_never_gives_a_requestless_call_the_stdio_role(tmp_path):
+    authz = AuthorizationConfig(stdio_role="operator")
+    server = ServerConfig(name="t", transport="http")
+    app = Legacy2McpApp(_config(tmp_path, [_adapter()], server=server, authorization=authz))
+    try:
+        await _stdio_session(app, lambda s: s.call_tool("describe_capabilities", {}))
+    finally:
+        app.close()
+
+    assert {line["identity"] for line in _audit(tmp_path)} == {"unknown"}
+
+
 # --- HTTP roles -------------------------------------------------------------
 
 
