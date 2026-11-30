@@ -698,7 +698,8 @@
     const btn = $("#theme-toggle");
     const saved = storage("legacy2mcp-theme");
     if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
-    const current = () => document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    // Dark glass is the default look; light is an explicit choice from the toggle.
+    const current = () => document.documentElement.dataset.theme || "dark";
     const label = () => { btn.textContent = current() === "dark" ? "Light theme" : "Dark theme"; };
     label();
     btn.addEventListener("click", () => {
