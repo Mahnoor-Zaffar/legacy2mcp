@@ -267,7 +267,8 @@ allow/deny glob patterns (see
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately, not in a public issue. Use GitHub private
-vulnerability reporting on the
-[security advisories page](https://github.com/OWASP/legacy2mcp/security/advisories/new),
-or see [SECURITY.md](../SECURITY.md) for other contacts.
+Report vulnerabilities privately, not in a public issue. Use the
+[OWASP Vulnerability Disclosure Program](https://owasp.org/security) or GitHub
+private vulnerability reporting on the
+[security advisories page](https://github.com/OWASP/legacy2mcp/security/advisories/new).
+See [SECURITY.md](../SECURITY.md) for details and other contacts.
