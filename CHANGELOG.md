@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`analyze` reads argparse `add_argument()` calls**: a sub-command's
+  params are now its own arguments (`config`, `log_level`, ...) with their
+  type and whether they're required, instead of the handler's `args`. This
+  includes argument groups, `parents=[...]`, and arguments added by a
+  helper function or a literal `for p in (a, b)` loop in the same file.
+  Options on the top-level parser are not repeated on every sub-command.
+  Image and document suggestions, and roadmap estimates, can change because
+  they match on param names. A sub-command whose variable is also a
+  parameter of another function or lambda is no longer lost, so new entry
+  points can appear and flow ids can change; re-export selections after
+  re-running `analyze`.
+
 ### Fixed
 
 - **`analyze` reads `name=` on click and typer commands**: a command
