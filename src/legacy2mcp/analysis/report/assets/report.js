@@ -43,7 +43,7 @@
     const r = RISK[level] || RISK.info;
     return h("span", { class: `badge risk-${level}` }, h("span", { class: "ico", "aria-hidden": "true" }, r.icon), r.label);
   }
-  const LANG_TOKEN = { python: "--series-1", typescript: "--series-2", javascript: "--series-3" };
+  const LANG_TOKEN = { python: "--series-1", typescript: "--series-2", javascript: "--series-3", java: "--series-4" };
   const KIND = {
     db: { label: "Database", shape: "barrel", token: "--series-1" },
     http_out: { label: "External HTTP", shape: "diamond", token: "--series-2" },
@@ -84,7 +84,7 @@
     sections.push({ id, title });
     const num = sections.length;
     const details = h("details", { open: opts.collapsed ? null : true },
-      h("summary", {}, h("h2", { id: `${id}-h` }, h("span", { class: "section-num" }, `${num}. `), title)),
+      h("summary", {}, h("h2", { id: `${id}-h` }, h("span", { class: "section-num", "aria-hidden": "true" }, `${num}`), h("span", { class: "sr-only" }, `${num}. `), title)),
       h("div", { class: "card-body" }, lede ? h("p", { class: "lede" }, rich(lede)) : null, body));
     return h("section", { class: "card", id, "aria-labelledby": `${id}-h` }, details);
   }
