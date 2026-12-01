@@ -15,6 +15,8 @@ Safety defaults match the other adapters: endpoints marked `write: true`
 from __future__ import annotations
 
 import logging
+import math
+import re
 from typing import Any
 
 from legacy2mcp.adapters.base import AdapterError, BaseAdapter, ToolDefinition
@@ -34,21 +36,28 @@ def _typed_enum(values: list[str], param_type: str) -> list[Any]:
     """Config enums are strings (a contract keeps every declared or observed
     value as text), but the schema also says `type: integer` etc. -- left as
     strings, no argument could pass both checks. A value that doesn't parse
-    as the param's type is kept as-is."""
+    as the param's type is kept as-is, and so is a non-finite number: NaN
+    and Infinity would make `tools/list` invalid JSON."""
     typed: list[Any] = []
     for value in values:
-        try:
-            if param_type == "integer":
-                typed.append(int(value))
-            elif param_type == "number":
-                typed.append(float(value))
-            elif param_type == "boolean" and value.strip().lower() in ("true", "false"):
-                typed.append(value.strip().lower() == "true")
-            else:
-                typed.append(value)
-        except ValueError:
+        number = _finite_float(value) if param_type == "number" else None
+        if param_type == "integer" and re.fullmatch(r"-?\d+", value):
+            typed.append(int(value))
+        elif number is not None:
+            typed.append(number)
+        elif param_type == "boolean" and value.strip().lower() in ("true", "false"):
+            typed.append(value.strip().lower() == "true")
+        else:
             typed.append(value)
     return typed
+
+
+def _finite_float(value: str) -> float | None:
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 class RestAdapter(BaseAdapter):

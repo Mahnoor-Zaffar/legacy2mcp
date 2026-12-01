@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   integer OpenAPI enum `[10, 50]` becomes `["10", "50"]`), so the tool
   schema asked for an integer that was also one of those strings, and every
   call failed validation. The rest adapter now converts enum values to the
-  param's `integer`/`number`/`boolean` type.
+  param's `integer`/`number`/`boolean` type. Values that are not exactly
+  of that type, such as `1_000` or a non-finite `nan`/`inf`, stay strings,
+  so `tools/list` remains valid JSON.
 
 ## [0.8.0] - 2026-11-30
 

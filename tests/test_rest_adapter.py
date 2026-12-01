@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -111,6 +112,31 @@ async def test_enum_on_a_non_string_param_accepts_values_of_its_type():
 
     result = await adapter.invoke(tool.name, {"order_id": 1})
     assert result["id"] == 1
+
+
+def test_enum_values_that_are_not_exactly_of_the_param_type_stay_strings():
+    settings = RestAdapterSettings.model_validate(
+        {
+            "base_url": BASE_URL,
+            "endpoints": [
+                {
+                    "name": "get_order",
+                    "method": "GET",
+                    "path": "/orders",
+                    "params": [
+                        {"name": "limit", "location": "query", "type": "integer", "enum": ["10", "-1", "1_000", " 7 "]},
+                        {"name": "ratio", "location": "query", "type": "number", "enum": ["0.5", "nan", "inf", "-Infinity"]},
+                    ],
+                }
+            ],
+        }
+    )
+    [tool] = RestAdapter("rest", settings).discover_tools()
+    props = tool.input_schema["properties"]
+    assert props["limit"]["enum"] == [10, -1, "1_000", " 7 "]
+    assert props["ratio"]["enum"] == [0.5, "nan", "inf", "-Infinity"]
+    # strict JSON, as an MCP client reads tools/list
+    json.loads(json.dumps(tool.input_schema, allow_nan=False))
 
 
 async def test_get_with_query_param():
