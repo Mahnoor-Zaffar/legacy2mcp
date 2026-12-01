@@ -50,7 +50,8 @@ def _infer_scalar_type(value: str) -> str:
 
 def _common_type(types: set[str]) -> str:
     """One type for a field seen with `types` across samples: integers and
-    decimals together are a number, anything else mixed falls back to string."""
+    decimals together are a number, anything else mixed (or nothing but
+    nulls) falls back to string."""
     if len(types) == 1:
         return next(iter(types))
     if types == {"integer", "number"}:
@@ -116,7 +117,9 @@ def _operation_from_group(
         for key, value in _body_fields(entry).items():
             obs = observations.setdefault(key, {"location": "body", "values": set(), "present": 0, "types": set()})
             obs["present"] += 1
-            obs["types"].add(_json_value_type(value))
+            # A null says the field was empty, not what type it holds.
+            if value is not None:
+                obs["types"].add(_json_value_type(value))
             if isinstance(value, (str, int, float, bool)):
                 obs["values"].add(str(value))
 

@@ -138,3 +138,14 @@ def test_field_type_covers_every_sample_not_just_one(tmp_path):
     assert by_name["q"].type == "string"
     assert by_name["qty"].type == "number"
     assert by_name["note"].type == "string"
+
+
+def test_null_samples_do_not_decide_the_field_type(tmp_path):
+    entries = [
+        _entry("POST", "https://api.example.com/cart", body={"qty": None, "note": None}),
+        _entry("POST", "https://api.example.com/cart", body={"qty": 3, "note": None}),
+    ]
+    contract = contract_from_har(_write_har(tmp_path, entries))
+    by_name = {f.name: f for f in contract.operations[0].fields}
+    assert by_name["qty"].type == "integer"
+    assert by_name["note"].type == "string"
