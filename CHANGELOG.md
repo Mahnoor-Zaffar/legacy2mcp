@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   request came out as not required ("Observed in 3/2 sampled request(s)"),
   and a single request with a key repeated three times was enough to pass
   the three-sample enum threshold and persist its values.
+- **`discover --postman-file` reads every `url.path` shape of the v2.1
+  schema**: a path saved as a string (`"users/:id"`) was split into single
+  characters (`/u/s/e/r/s///:/i/d`), and a path segment saved as a
+  `{"type", "value"}` object stopped the whole import with a `TypeError`.
+  Both now give `/users/{id}` with an `id` path param.
 
 ## [0.8.0] - 2026-11-30
 

@@ -66,6 +66,22 @@ def _template_path(segments: list[str]) -> tuple[str, list[str]]:
     return "/" + "/".join(templated), names
 
 
+def _path_segments(path: object) -> list[str]:
+    """Postman v2.1 stores `url.path` as a string ("users/:id") or as a list
+    whose items are strings or `{"type": ..., "value": ...}` objects."""
+    if isinstance(path, str):
+        return [s for s in path.split("/") if s]
+    if not isinstance(path, list):
+        return []
+    segments: list[str] = []
+    for segment in path:
+        if isinstance(segment, dict):
+            segment = segment.get("value")
+        if isinstance(segment, str):
+            segments.append(segment)
+    return segments
+
+
 def _request_url(request: dict) -> tuple[str, list[str], list[dict]]:
     """Returns (normalized_path, path_var_names, query_params)."""
     url = request.get("url")
@@ -81,8 +97,7 @@ def _request_url(request: dict) -> tuple[str, list[str], list[dict]]:
         return path, path_vars, query
 
     if isinstance(url, dict):
-        segments = url.get("path") or []
-        path, path_vars = _template_path(segments)
+        path, path_vars = _template_path(_path_segments(url.get("path")))
         query = [q for q in (url.get("query") or []) if not q.get("disabled")]
         return path, path_vars, query
 
