@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   instead of being named after its function (`cli scan-command`). Flow ids
   for click/typer commands can change; re-export selections after
   re-running `analyze`.
+- **`discover --postman-file` keeps requests saved as a URL string**: the
+  v2.1 schema lets a collection item store its `request` as just the URL
+  (`"request": "https://api.example.com/users"`), which Postman sends as a
+  GET. Those items were dropped from the contract without a word; they
+  now become GET operations.
 - **REST params with an `enum` and a non-string `type` can be called
   again**: `init --from-contract` writes enum values as strings (an
   integer OpenAPI enum `[10, 50]` becomes `["10", "50"]`), so the tool
