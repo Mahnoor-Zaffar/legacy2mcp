@@ -1,0 +1,68 @@
+# ---------------------------------------------------------------------------
+# Production-shaped template: exposing RabbitMQ queues to an AI agent as
+# an MCP server.
+#
+# The LLM never names a queue: each queue listed below gets fixed tools,
+#   <id>_peek_<queue>     read-only: returns up to max_messages waiting
+#                         messages and puts every one back on the queue
+#   <id>_publish_<queue>  a write: sends one JSON message, and only exists
+#                         when allow_write_operations is true
+# ("order-events" becomes "order_events" in a tool name).
+#
+#     pip install "legacy2mcp[queue]"
+#     export ORDERS_AMQP_URL='amqps://user:password@broker.internal:5671/orders'
+#     legacy2mcp inspect --config config.yaml   # dry-run: list the tools
+#     legacy2mcp run     --config config.yaml   # start the MCP server
+# ---------------------------------------------------------------------------
+
+server:
+  name: legacy-mcp
+  transport: stdio
+
+adapters:
+  - id: orders_mq
+    type: queue
+    enabled: true
+    config:
+      broker: rabbitmq
+
+      # Broker URL, read from this environment variable on every call --
+      # never put it in this file.
+      url_env: ORDERS_AMQP_URL
+
+      # Publishing is a write. Keep this false until you've reviewed which
+      # queues an agent should be able to send to.
+      allow_write_operations: false
+
+      # Connect/socket timeout, and the longest one peek may run.
+      timeout_seconds: 5
+
+      # Largest message a publish may send; a longer peeked body is cut
+      # short and flagged body_truncated.
+      max_body_bytes: 65536
+
+      # Same shape as a `legacy2mcp discover --queue-config` file.
+      queues:
+        - name: order-events
+          description: Published when an order's status changes.
+          direction: both          # read -> peek, write -> publish, both -> both
+          max_messages: 10         # most messages one peek returns
+          fields:                  # the publish tool's arguments
+            - { name: orderId, type: integer, required: true }
+            - { name: status, type: string }
+
+        # A peek requeues every message it looks at, which marks them
+        # redelivered and (on a quorum queue with a delivery-limit) can
+        # count as a delivery. On a queue where that matters, set
+        # peek: false (it keeps the publish tool) or use direction: write,
+        # so it gets no peek tool.
+        - name: payment-commands
+          direction: write
+          fields:
+            - { name: paymentId, type: string, required: true }
+            - { name: amount, type: number, required: true }
+
+security:
+  audit:
+    enabled: true
+    path: ./legacy2mcp-audit.log

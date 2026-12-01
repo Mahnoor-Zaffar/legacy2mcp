@@ -9,9 +9,8 @@ the app.
 
 v0.1 implements the "soap" adapter type. v0.2 adds "db" (Postgres /
 SQL Server / Oracle, table allowlist + named parameterized queries
-only -- no arbitrary SQL from the LLM, ever). "queue" is accepted here
-(so config files can be written forward-compatibly) but
-`build_adapter()` raises a clear NotImplementedError for it today.
+only -- no arbitrary SQL from the LLM, ever). "queue" (RabbitMQ only so
+far) publishes to and peeks at the queues listed in config.
 """
 
 from __future__ import annotations
@@ -272,6 +271,72 @@ class RestAdapterSettings(BaseModel):
     endpoints: list[RestEndpointSettings] = Field(default_factory=list)
 
 
+class QueueFieldSettings(BaseModel):
+    """One field of a queue's JSON message body. Same shape as a field in a
+    `discover --queue-config` file, so its `queues:` list can be pasted in."""
+
+    name: str
+    type: Literal["string", "integer", "number", "boolean", "object", "array"] = "string"
+    required: bool = False
+    description: str = ""
+
+
+class QueueSettings(BaseModel):
+    """One allowlisted queue. The LLM never names a queue: each entry becomes
+    fixed `peek_<queue>` / `publish_<queue>` tools bound to this name."""
+
+    name: str = Field(min_length=1)
+    # read -> a peek tool, write -> a publish tool, both -> both.
+    direction: Literal["read", "write", "both"] = "both"
+    description: str = ""
+    # Upper bound for one peek call; the tool's own max_messages can only lower it.
+    max_messages: int = Field(default=10, ge=1, le=1000)
+    # Peek requeues what it reads: RabbitMQ sets `redelivered`, and on a quorum
+    # queue each peek counts toward its `delivery-limit`. False drops the peek
+    # tool for this queue even when its direction is read or both.
+    peek: bool = True
+    fields: list[QueueFieldSettings] = Field(default_factory=list)
+
+
+def queue_tool_suffix(queue_name: str) -> str:
+    """`order-events` -> `order_events`: the part of a tool name a queue adds."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", queue_name)
+
+
+class QueueAdapterSettings(BaseModel):
+    broker: Literal["rabbitmq"] = "rabbitmq"
+    # Names the environment variable holding the broker URL
+    # (amqp(s)://user:pass@host/vhost) -- never the URL itself.
+    url_env: str
+    # Publishing is a write: no publish tool exists unless this is true.
+    allow_write_operations: bool = False
+    timeout_seconds: float = Field(default=5.0, gt=0)
+    # Largest body a publish may send; a peeked body beyond it is cut short.
+    max_body_bytes: int = Field(default=65536, ge=1)
+    queues: list[QueueSettings] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _distinct_tool_names(self) -> QueueAdapterSettings:
+        seen: dict[str, str] = {}
+        for queue in self.queues:
+            suffix = queue_tool_suffix(queue.name)
+            if suffix in seen:
+                raise ValueError(
+                    f"queues: '{seen[suffix]}' and '{queue.name}' would get the same tool name "
+                    f"('{suffix}')."
+                )
+            seen[suffix] = queue.name
+        return self
+
+    def resolve_url(self) -> str:
+        value = os.environ.get(self.url_env)
+        if not value:
+            raise ValueError(
+                f"Environment variable '{self.url_env}' is not set (required for the broker URL)."
+            )
+        return value
+
+
 class AdapterAuthorizationConfig(BaseModel):
     """`adapters[].authorization`: glob patterns over this adapter's tool
     names, written without the `<adapter_id>_` prefix. They are applied to
@@ -325,6 +390,11 @@ class AdapterConfig(BaseModel):
         if self.type != "rest":
             raise ValueError(f"Adapter '{self.id}' is type '{self.type}', not 'rest'.")
         return RestAdapterSettings.model_validate(self.config)
+
+    def queue_settings(self) -> QueueAdapterSettings:
+        if self.type != "queue":
+            raise ValueError(f"Adapter '{self.id}' is type '{self.type}', not 'queue'.")
+        return QueueAdapterSettings.model_validate(self.config)
 
 
 class AuditConfig(BaseModel):

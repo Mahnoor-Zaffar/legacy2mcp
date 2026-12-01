@@ -160,10 +160,53 @@ def _soap_section(adapter_cfg: dict) -> str:
     )
 
 
+def _queue_section(adapter_cfg: dict) -> str:
+    queues = adapter_cfg.get("queues", [])
+    write_enabled = adapter_cfg.get("allow_write_operations", False)
+    intro = (
+        f"<p>This server talks to a <strong>{_esc(adapter_cfg.get('broker', 'rabbitmq'))}</strong> "
+        f"broker (URL read from <code>{_esc(adapter_cfg.get('url_env', ''))}</code>). "
+        f"It covers <strong>{len(queues)}</strong> queue(s). A peek tool shows waiting "
+        f"messages and puts every one back; a publish tool sends one message.</p>"
+    )
+    if not write_enabled and any(q.get("direction", "both") != "read" for q in queues):
+        intro += (
+            "<p class=\"note\">The publish tools are currently <strong>disabled</strong> "
+            "&mdash; set <code>allow_write_operations: true</code> in the config to turn them on, "
+            "after you've reviewed what they do.</p>"
+        )
+    if not queues:
+        return intro + "<p><em>No queues were listed.</em></p>"
+
+    rows = []
+    for q in queues:
+        direction = q.get("direction", "both")
+        tools = []
+        if direction in ("read", "both"):
+            tools.append("peek (read-only)")
+        if direction in ("write", "both"):
+            tools.append("publish" + ("" if write_enabled else " (disabled)"))
+        fields = ", ".join(_esc(f["name"]) for f in q.get("fields", [])) or "<em>none listed</em>"
+        rows.append(
+            "<tr>"
+            f"<td><code>{_esc(q['name'])}</code></td>"
+            f"<td>{_esc(', '.join(tools))}</td>"
+            f"<td>{_esc(q.get('description', ''))}</td>"
+            f"<td>{fields}</td>"
+            "</tr>"
+        )
+    table = (
+        "<table><thead><tr><th>Queue</th><th>Tools</th><th>Description</th>"
+        "<th>Message fields</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
+    )
+    return intro + table
+
+
 _SECTION_BUILDERS = {
     "rest": _rest_section,
     "db": _db_section,
     "soap": _soap_section,
+    "queue": _queue_section,
 }
 
 
@@ -229,6 +272,7 @@ _OVERVIEW_BY_TYPE = {
     "rest": "It was generated from a scan of {source} and talks to a REST API.",
     "db": "It was generated from a scan of {source} and talks directly to a database.",
     "soap": "It was generated from a scan of {source} and wraps a SOAP web service.",
+    "queue": "It was generated from {source} and talks to a message broker.",
 }
 
 

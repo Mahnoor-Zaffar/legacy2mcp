@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Queue adapter for RabbitMQ** (#9, #147): a new `type: queue` adapter.
+  Each queue listed in config gets a read-only `peek_<queue>` tool, which
+  returns up to N waiting messages and puts every one back, and a
+  `publish_<queue>` tool, which is a write and only exists with
+  `allow_write_operations: true`. No tool takes a queue name, so only queues
+  in config are reachable. The broker URL is read from the environment
+  variable in `url_env` and never echoed in errors. Peek requeues messages,
+  which marks them `redelivered` and counts toward a quorum queue's
+  `delivery-limit`; the tool's description says so, and `peek: false` turns
+  it off for a queue. Queue tools take the same `authorization` patterns as
+  other adapters. `init --from-contract` turns a `discover --queue-config`
+  contract into this config. Install with `pip install "legacy2mcp[queue]"`.
+  Kafka and SQS are next.
+
 ### Fixed
 
 - **`discover --postman-file` reads string URLs without a scheme**: a

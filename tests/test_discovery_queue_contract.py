@@ -31,7 +31,7 @@ def test_loads_queues_with_typed_and_untyped_fields(tmp_path):
     order_events = by_name["order-events"]
     assert order_events.source_kind == "queue"
     assert order_events.side_effect == "write"
-    assert any("no runtime adapter" in n.lower() for n in order_events.notes)
+    assert order_events.notes == []  # the queue adapter can run it now
 
     fields = {f.name: f for f in order_events.fields}
     assert fields["orderId"].type == "integer"

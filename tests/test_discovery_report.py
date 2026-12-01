@@ -74,3 +74,30 @@ def test_report_lists_todos():
     assert todos  # scaffold always has at least one todo
     for todo in todos:
         assert todo in html
+
+
+def test_queue_report_lists_queues_and_publish_gating():
+    config = {
+        "adapters": [
+            {
+                "id": "legacy",
+                "type": "queue",
+                "config": {
+                    "broker": "rabbitmq",
+                    "url_env": "LEGACY_AMQP_URL",
+                    "allow_write_operations": False,
+                    "queues": [
+                        {"name": "order-events", "direction": "both", "fields": [{"name": "orderId"}]},
+                        {"name": "audit-log", "direction": "read"},
+                    ],
+                },
+            }
+        ]
+    }
+    html = render_html(config, "queues.yaml", [])
+
+    assert "has no report template" not in html
+    assert "<code>order-events</code>" in html and "<code>audit-log</code>" in html
+    assert "peek (read-only), publish (disabled)" in html
+    assert "LEGACY_AMQP_URL" in html
+    assert "publish tools are currently <strong>disabled</strong>" in html
