@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -8,6 +9,7 @@ import pytest
 from legacy2mcp.adapters.base import AdapterError
 from legacy2mcp.adapters.rest_adapter import RestAdapter
 from legacy2mcp.config import RestAdapterSettings
+from legacy2mcp.security.validation import ValidationError, validate_arguments
 from tests.mock_rest_service import create_app
 
 PORT = 8299
@@ -77,6 +79,64 @@ async def test_get_with_path_param():
     result = await adapter.invoke("rest_get_order", {"order_id": 1})
     assert result["id"] == 1
     assert result["status"] == "shipped"
+
+
+async def test_enum_on_a_non_string_param_accepts_values_of_its_type():
+    # A contract keeps enum values as text, so init --from-contract writes
+    # `enum: ["1", "2"]` for an integer param.
+    settings = RestAdapterSettings.model_validate(
+        {
+            "base_url": BASE_URL,
+            "endpoints": [
+                {
+                    "name": "get_order",
+                    "method": "GET",
+                    "path": "/orders/{order_id}",
+                    "params": [
+                        {"name": "order_id", "location": "path", "type": "integer", "enum": ["1", "2"]},
+                        {"name": "weight", "location": "query", "type": "number", "required": False, "enum": ["0.5", "2"]},
+                        {"name": "gift", "location": "query", "type": "boolean", "required": False, "enum": ["True"]},
+                    ],
+                }
+            ],
+        }
+    )
+    adapter = RestAdapter("rest", settings)
+    [tool] = adapter.discover_tools()
+
+    arguments = {"order_id": 1, "weight": 2, "gift": True}
+    validate_arguments(arguments, tool.input_schema, tool.name)
+    for bad in ({"order_id": 3}, {"order_id": "1"}, {"order_id": 1, "gift": False}):
+        with pytest.raises(ValidationError):
+            validate_arguments(bad, tool.input_schema, tool.name)
+
+    result = await adapter.invoke(tool.name, {"order_id": 1})
+    assert result["id"] == 1
+
+
+def test_enum_values_that_are_not_exactly_of_the_param_type_stay_strings():
+    settings = RestAdapterSettings.model_validate(
+        {
+            "base_url": BASE_URL,
+            "endpoints": [
+                {
+                    "name": "get_order",
+                    "method": "GET",
+                    "path": "/orders",
+                    "params": [
+                        {"name": "limit", "location": "query", "type": "integer", "enum": ["10", "-1", "1_000", " 7 "]},
+                        {"name": "ratio", "location": "query", "type": "number", "enum": ["0.5", "nan", "inf", "-Infinity"]},
+                    ],
+                }
+            ],
+        }
+    )
+    [tool] = RestAdapter("rest", settings).discover_tools()
+    props = tool.input_schema["properties"]
+    assert props["limit"]["enum"] == [10, -1, "1_000", " 7 "]
+    assert props["ratio"]["enum"] == [0.5, "nan", "inf", "-Infinity"]
+    # strict JSON, as an MCP client reads tools/list
+    json.loads(json.dumps(tool.input_schema, allow_nan=False))
 
 
 async def test_get_with_query_param():

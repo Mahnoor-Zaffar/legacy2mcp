@@ -15,6 +15,8 @@ Safety defaults match the other adapters: endpoints marked `write: true`
 from __future__ import annotations
 
 import logging
+import math
+import re
 from typing import Any
 
 from legacy2mcp.adapters.base import AdapterError, BaseAdapter, ToolDefinition
@@ -28,6 +30,34 @@ _PARAM_TYPE_TO_JSONSCHEMA = {
     "number": {"type": "number"},
     "boolean": {"type": "boolean"},
 }
+
+
+def _typed_enum(values: list[str], param_type: str) -> list[Any]:
+    """Config enums are strings (a contract keeps every declared or observed
+    value as text), but the schema also says `type: integer` etc. -- left as
+    strings, no argument could pass both checks. A value that doesn't parse
+    as the param's type is kept as-is, and so is a non-finite number: NaN
+    and Infinity would make `tools/list` invalid JSON."""
+    typed: list[Any] = []
+    for value in values:
+        number = _finite_float(value) if param_type == "number" else None
+        if param_type == "integer" and re.fullmatch(r"-?\d+", value):
+            typed.append(int(value))
+        elif number is not None:
+            typed.append(number)
+        elif param_type == "boolean" and value.strip().lower() in ("true", "false"):
+            typed.append(value.strip().lower() == "true")
+        else:
+            typed.append(value)
+    return typed
+
+
+def _finite_float(value: str) -> float | None:
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 class RestAdapter(BaseAdapter):
@@ -61,15 +91,15 @@ class RestAdapter(BaseAdapter):
     def _endpoint_tool(self, endpoint: RestEndpointSettings) -> ToolDefinition:
         properties: dict[str, Any] = {}
         required: list[str] = []
-        param_enums: dict[str, list[str]] = {}
+        param_enums: dict[str, list[Any]] = {}
         for param in endpoint.params:
             schema = dict(_PARAM_TYPE_TO_JSONSCHEMA[param.type])
             if param.enum:
                 # Real enforcement via security/validation.py, not just a
                 # description -- an out-of-range value is rejected before
                 # it ever reaches the backend.
-                schema["enum"] = param.enum
-                param_enums[param.name] = param.enum
+                schema["enum"] = _typed_enum(param.enum, param.type)
+                param_enums[param.name] = schema["enum"]
             properties[param.name] = schema
             if param.required or param.location == "path":
                 required.append(param.name)

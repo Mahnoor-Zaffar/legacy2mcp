@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   instead of being named after its function (`cli scan-command`). Flow ids
   for click/typer commands can change; re-export selections after
   re-running `analyze`.
+- **REST params with an `enum` and a non-string `type` can be called
+  again**: `init --from-contract` writes enum values as strings (an
+  integer OpenAPI enum `[10, 50]` becomes `["10", "50"]`), so the tool
+  schema asked for an integer that was also one of those strings, and every
+  call failed validation. The rest adapter now converts enum values to the
+  param's `integer`/`number`/`boolean` type. Values that are not exactly
+  of that type, such as `1_000` or a non-finite `nan`/`inf`, stay strings,
+  so `tools/list` remains valid JSON.
 
 ## [0.8.0] - 2026-11-30
 
