@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`analyze` reads `name=` on click and typer commands**: a command
+  declared as `@cli.command(name="scan")` is now reported as `cli scan`
+  instead of being named after its function (`cli scan-command`). Flow ids
+  for click/typer commands can change; re-export selections after
+  re-running `analyze`.
+
 ## [0.8.0] - 2026-11-30
 
 ### Added
