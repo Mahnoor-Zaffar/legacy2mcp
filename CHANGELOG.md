@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **REST params with an `enum` and a non-string `type` can be called
+  again**: `init --from-contract` writes enum values as strings (an
+  integer OpenAPI enum `[10, 50]` becomes `["10", "50"]`), so the tool
+  schema asked for an integer that was also one of those strings, and every
+  call failed validation. The rest adapter now converts enum values to the
+  param's `integer`/`number`/`boolean` type.
+
 ## [0.8.0] - 2026-11-30
 
 ### Added

@@ -30,6 +30,27 @@ _PARAM_TYPE_TO_JSONSCHEMA = {
 }
 
 
+def _typed_enum(values: list[str], param_type: str) -> list[Any]:
+    """Config enums are strings (a contract keeps every declared or observed
+    value as text), but the schema also says `type: integer` etc. -- left as
+    strings, no argument could pass both checks. A value that doesn't parse
+    as the param's type is kept as-is."""
+    typed: list[Any] = []
+    for value in values:
+        try:
+            if param_type == "integer":
+                typed.append(int(value))
+            elif param_type == "number":
+                typed.append(float(value))
+            elif param_type == "boolean" and value.strip().lower() in ("true", "false"):
+                typed.append(value.strip().lower() == "true")
+            else:
+                typed.append(value)
+        except ValueError:
+            typed.append(value)
+    return typed
+
+
 class RestAdapter(BaseAdapter):
     adapter_type = "rest"
 
@@ -61,15 +82,15 @@ class RestAdapter(BaseAdapter):
     def _endpoint_tool(self, endpoint: RestEndpointSettings) -> ToolDefinition:
         properties: dict[str, Any] = {}
         required: list[str] = []
-        param_enums: dict[str, list[str]] = {}
+        param_enums: dict[str, list[Any]] = {}
         for param in endpoint.params:
             schema = dict(_PARAM_TYPE_TO_JSONSCHEMA[param.type])
             if param.enum:
                 # Real enforcement via security/validation.py, not just a
                 # description -- an out-of-range value is rejected before
                 # it ever reaches the backend.
-                schema["enum"] = param.enum
-                param_enums[param.name] = param.enum
+                schema["enum"] = _typed_enum(param.enum, param.type)
+                param_enums[param.name] = schema["enum"]
             properties[param.name] = schema
             if param.required or param.location == "path":
                 required.append(param.name)
