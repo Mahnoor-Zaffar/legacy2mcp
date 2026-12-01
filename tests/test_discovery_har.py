@@ -149,3 +149,33 @@ def test_null_samples_do_not_decide_the_field_type(tmp_path):
     by_name = {f.name: f for f in contract.operations[0].fields}
     assert by_name["qty"].type == "integer"
     assert by_name["note"].type == "string"
+
+
+def test_repeated_query_key_counts_once_per_request(tmp_path):
+    entries = [
+        _entry("GET", "https://api.example.com/items?tag=a&tag=b"),
+        _entry("GET", "https://api.example.com/items?tag=c"),
+    ]
+    contract = contract_from_har(_write_har(tmp_path, entries))
+    tag = next(f for f in contract.operations[0].fields if f.name == "tag")
+    assert tag.required is True
+    assert tag.description == "Observed in 2/2 sampled request(s)."
+
+
+def test_one_request_with_a_repeated_key_never_produces_an_enum(tmp_path):
+    entries = [_entry("GET", "https://api.example.com/items?status=open&status=open&status=closed")]
+    contract = contract_from_har(_write_har(tmp_path, entries))
+    status = next(f for f in contract.operations[0].fields if f.name == "status")
+    assert status.enum is None
+    assert "closed" not in contract.model_dump_json()
+
+
+def test_key_in_query_and_body_counts_once_per_request(tmp_path):
+    entries = [
+        _entry("POST", "https://api.example.com/orders?id=1", body={"id": 1}),
+        _entry("POST", "https://api.example.com/orders?id=2", body={"id": 2}),
+    ]
+    contract = contract_from_har(_write_har(tmp_path, entries))
+    by_name = {f.name: f for f in contract.operations[0].fields}
+    assert by_name["id"].required is True
+    assert by_name["id"].description == "Observed in 2/2 sampled request(s)."

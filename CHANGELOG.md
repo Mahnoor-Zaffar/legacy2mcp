@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`discover --postman-file` reads string URLs without a scheme**: a
+  request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
+  kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so
+  the generated REST endpoint could never be reached. The host is now
+  dropped the way Postman reads these URLs.
 - **`analyze` reads `name=` on click and typer commands**: a command
   declared as `@cli.command(name="scan")` is now reported as `cli scan`
   instead of being named after its function (`cli scan-command`). Flow ids
@@ -29,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   of both kinds now give `string`, integers mixed with decimals give
   `number`, and `null` samples are ignored (a field only ever `null` is
   a `string`).
+- **`discover --har-file` counts a field once per request**: a key repeated
+  in one request (`?tag=a&tag=b`, or the same name in the query and the
+  JSON body) was counted once per occurrence, so a field sent in every
+  request came out as not required ("Observed in 3/2 sampled request(s)"),
+  and a single request with a key repeated three times was enough to pass
+  the three-sample enum threshold and persist its values.
 
 ## [0.8.0] - 2026-11-30
 
