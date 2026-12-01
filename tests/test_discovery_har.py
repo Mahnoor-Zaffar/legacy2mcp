@@ -125,3 +125,16 @@ def test_rejects_non_har_json(tmp_path):
 def test_missing_file_raises(tmp_path):
     with pytest.raises(ContractError):
         contract_from_har(str(tmp_path / "nope.har"))
+
+
+def test_field_type_covers_every_sample_not_just_one(tmp_path):
+    entries = [
+        _entry("POST", "https://api.example.com/cart?q=10", body={"qty": 2.5, "note": 1}),
+        _entry("POST", "https://api.example.com/cart?q=shoes", body={"qty": 1, "note": "gift"}),
+        _entry("POST", "https://api.example.com/cart?q=7", body={"qty": 3, "note": 2}),
+    ]
+    contract = contract_from_har(_write_har(tmp_path, entries))
+    by_name = {f.name: f for f in contract.operations[0].fields}
+    assert by_name["q"].type == "string"
+    assert by_name["qty"].type == "number"
+    assert by_name["note"].type == "string"
