@@ -237,6 +237,32 @@ def test_argparse_subcommands_in_helpers_and_classes():
     ]
 
 
+def test_cli_command_name_keyword():
+    result = _analyze("cli.py", """
+        import click
+        import typer
+
+        app = typer.Typer()
+
+        @click.group()
+        def cli():
+            pass
+
+        @cli.command(name="export")
+        def export_orders():
+            pass
+
+        @app.command(name="list", help="List orders.")
+        def list_cmd():
+            pass
+
+        @cli.command(help="No name given.")
+        def sync_all():
+            pass
+    """)
+    assert sorted(e.name for e in result.entry_points) == ["cli export", "cli list", "cli sync-all"]
+
+
 def test_django_urls_emit_any_routes_and_mounts():
     result = _analyze("site/urls.py", """
         from django.urls import include, path, re_path

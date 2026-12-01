@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`analyze` reads `name=` on click and typer commands**: a command
+  declared as `@cli.command(name="scan")` is now reported as `cli scan`
+  instead of being named after its function (`cli scan-command`). Flow ids
+  for click/typer commands can change; re-export selections after
+  re-running `analyze`.
+- **REST params with an `enum` and a non-string `type` can be called
+  again**: `init --from-contract` writes enum values as strings (an
+  integer OpenAPI enum `[10, 50]` becomes `["10", "50"]`), so the tool
+  schema asked for an integer that was also one of those strings, and every
+  call failed validation. The rest adapter now converts enum values to the
+  param's `integer`/`number`/`boolean` type. Values that are not exactly
+  of that type, such as `1_000` or a non-finite `nan`/`inf`, stay strings,
+  so `tools/list` remains valid JSON.
 - **`discover --har-file` types a field from every sample**: a query
   param's type came from one arbitrary observed value, so `q=10` and
   `q=shoes` could come out as `integer` on some runs, and a body field
