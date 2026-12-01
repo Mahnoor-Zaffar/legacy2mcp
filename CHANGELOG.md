@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   param's `integer`/`number`/`boolean` type. Values that are not exactly
   of that type, such as `1_000` or a non-finite `nan`/`inf`, stay strings,
   so `tools/list` remains valid JSON.
+- **`discover --har-file` types a field from every sample**: a query
+  param's type came from one arbitrary observed value, so `q=10` and
+  `q=shoes` could come out as `integer` on some runs, and a body field
+  took the type of its last sample (`2.5` then `1` gave `integer`). Values
+  of both kinds now give `string`, integers mixed with decimals give
+  `number`, and `null` samples are ignored (a field only ever `null` is
+  a `string`).
 
 ## [0.8.0] - 2026-11-30
 
