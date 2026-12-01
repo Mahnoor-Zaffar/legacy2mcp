@@ -96,3 +96,30 @@ def test_raises_on_non_collection_json(tmp_path):
     path.write_text(json.dumps({"foo": "bar"}))
     with pytest.raises(ContractError):
         contract_from_postman(str(path))
+
+
+def _write_items(tmp_path, items):
+    path = tmp_path / "collection.json"
+    path.write_text(json.dumps({"info": {"name": "test"}, "item": items}))
+    return str(path)
+
+
+def test_string_url_with_a_variable_host_keeps_only_the_path(tmp_path):
+    items = [{"name": "Get User", "request": {"method": "GET", "url": "{{baseUrl}}/users/:userId?verbose=true"}}]
+    op = contract_from_postman(_write_items(tmp_path, items)).operations[0]
+    assert op.path == "/users/{userId}"
+    by_name = {f.name: f for f in op.fields}
+    assert by_name["userId"].location == "path"
+    assert by_name["verbose"].location == "query"
+
+
+def test_string_url_without_a_scheme_drops_the_host(tmp_path):
+    items = [{"name": "List Items", "request": {"method": "GET", "url": "api.example.com/v1/items"}}]
+    op = contract_from_postman(_write_items(tmp_path, items)).operations[0]
+    assert op.path == "/v1/items"
+
+
+def test_string_url_that_is_only_a_path_is_kept(tmp_path):
+    items = [{"name": "Get Order", "request": {"method": "GET", "url": "/orders/:orderId"}}]
+    op = contract_from_postman(_write_items(tmp_path, items)).operations[0]
+    assert op.path == "/orders/{orderId}"

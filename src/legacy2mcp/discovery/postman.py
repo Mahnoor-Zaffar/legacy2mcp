@@ -71,6 +71,10 @@ def _request_url(request: dict) -> tuple[str, list[str], list[dict]]:
     url = request.get("url")
     if isinstance(url, str):
         parsed = urlsplit(url)
+        if not parsed.netloc and "://" not in url and not url.startswith("/"):
+            # Postman reads a URL without a scheme ("{{baseUrl}}/users/:id",
+            # "api.example.com/users") as host first, then path.
+            parsed = urlsplit("//" + url)
         segments = [s for s in parsed.path.split("/") if s]
         path, path_vars = _template_path(segments)
         query = [{"key": k, "value": v} for k, v in parse_qsl(parsed.query)]
