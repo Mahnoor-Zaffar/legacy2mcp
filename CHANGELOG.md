@@ -7,16 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`analyze` reads `name=` on click and typer commands**: a command
+  declared as `@cli.command(name="scan")` is now reported as `cli scan`
+  instead of being named after its function (`cli scan-command`). Flow ids
+  for click/typer commands can change; re-export selections after
+  re-running `analyze`.
+- **REST params with an `enum` and a non-string `type` can be called
+  again**: `init --from-contract` writes enum values as strings (an
+  integer OpenAPI enum `[10, 50]` becomes `["10", "50"]`), so the tool
+  schema asked for an integer that was also one of those strings, and every
+  call failed validation. The rest adapter now converts enum values to the
+  param's `integer`/`number`/`boolean` type. Values that are not exactly
+  of that type, such as `1_000` or a non-finite `nan`/`inf`, stay strings,
+  so `tools/list` remains valid JSON.
+- **`discover --har-file` types a field from every sample**: a query
+  param's type came from one arbitrary observed value, so `q=10` and
+  `q=shoes` could come out as `integer` on some runs, and a body field
+  took the type of its last sample (`2.5` then `1` gave `integer`). Values
+  of both kinds now give `string`, integers mixed with decimals give
+  `number`, and `null` samples are ignored (a field only ever `null` is
+  a `string`).
+
+## [0.8.0] - 2026-11-30
+
 ### Added
 
-- **Queue adapter for RabbitMQ** (`type: queue`, `pip install
-  "legacy2mcp[queue]"`): each queue listed in config gets a read-only
-  `peek_<queue>` tool, which returns up to `max_messages` waiting messages
-  and requeues every one, and a `publish_<queue>` tool that sends the
-  tool's arguments as a JSON message and only exists with
-  `allow_write_operations: true`. No tool takes a queue name. `init
-  --from-contract` now turns a `discover --queue-config` contract into
-  this config (#9).
+- **Tool authorization patterns** (#17): an adapter's new `authorization`
+  block takes `allowed_tool_patterns` and `denied_tool_patterns`, globs over
+  its tool names without the `<adapter_id>_` prefix. Deny wins. They apply
+  after discovery, so `allow_write_operations` and the operation filters
+  stay the ceiling. A hidden tool is left out of `tools/list` and
+  `describe_capabilities` and answers `Unknown tool`.
+- **Caller roles** (#17): a top-level `authorization` block with
+  `stdio_role` and per-role HTTP bearer tokens (`roles.<name>.token_env`).
+  The role is recorded in every audit line (`"stdio:operator"`,
+  `"http:reader"`). `server.token_env` keeps working alongside role tokens.
+- **The `db` adapter calls stored procedures (Postgres)**: each entry under a
+  new `procedures:` list becomes a `proc_<name>` tool. Parameters and their
+  `IN`/`OUT`/`INOUT` modes come from the live catalog; `IN`/`INOUT` values
+  are the tool's arguments, a procedure's `OUT`/`INOUT` values come back as
+  one object, and a function's result set as rows. Every procedure counts
+  as a write unless marked `read_only: true`, which runs it in a read-only
+  transaction. SQL Server and Oracle are follow-ups (#10).
+- **New look for the `analyze` report** (#145): a dark glass design by
+  default, with bright text, rounded cards, numbered sections, risk-colored
+  flow edges and glowing KPI tiles. The light theme is still one click away,
+  and printing (or Save as PDF) always uses light colors.
+
+### Changed
+
+- The check that a non-loopback HTTP host has a token moved from
+  `ServerConfig` to `Legacy2McpConfig`, so `authorization.roles` tokens
+  satisfy it too.
+- **SECURITY.md points to the OWASP Vulnerability Disclosure Program**
+  (#152) as the preferred way to report a vulnerability, next to GitHub
+  private vulnerability reporting. Each advisory will name the affected
+  versions, the fixed version and any workaround.
+- **CI runs `ruff check`** (#142): pyflakes errors, statement-level
+  pycodestyle errors and import order. See CONTRIBUTING.md.
+- **The MCP Inspector check passes with a warning when the public Petstore
+  demo is down** (#156), instead of failing every build. A successful call
+  is now checked more strictly: content, no `isError`, and audit-logged as a
+  success.
+- README report screenshots and the sample report use the new design (#155).
+- Unit tests for `legacy2mcp run` (stdio and HTTP) and `main()` subcommand
+  dispatch (#146).
+
+### Fixed
+
+- **`analyze` resolves a bare argparse handler in a class body**:
+  `set_defaults(func=serve)` directly inside `class App:` now maps to
+  `App.serve` when the class defines it above that line, not to a
+  top-level `serve`. A bare name that only matches a method elsewhere no
+  longer becomes a handler that doesn't exist.
 
 ## [0.7.0] - 2026-11-29
 

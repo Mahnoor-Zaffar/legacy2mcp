@@ -18,6 +18,14 @@ to arbitrary SQL, ever:
      declared in that query's `params`. Queries marked `write: true`
      also require `allow_write_operations: true`.
 
+  3. Stored-procedure tools (`proc_<name>`), one per entry under
+     `procedures:` in config (Postgres only so far). The procedure's
+     parameters and their IN/OUT/INOUT modes are read from the live
+     catalog; the LLM supplies values for the IN/INOUT ones only. Every
+     procedure counts as a write unless config marks it `read_only`.
+     A procedure's OUT/INOUT values come back as one object keyed by
+     parameter name; a function's result set comes back as rows.
+
 All SQL is built with a single dialect-neutral `:name` placeholder
 convention and executed through DbDialect.execute_named(), which
 handles the per-driver translation (see db_dialects.py). Rows beyond
@@ -32,8 +40,18 @@ import logging
 from typing import Any
 
 from legacy2mcp.adapters.base import AdapterError, BaseAdapter, ToolDefinition
-from legacy2mcp.adapters.db_dialects import DbDialect, build_dialect
-from legacy2mcp.config import DbAdapterSettings, DbQuerySettings, DbTableSettings
+from legacy2mcp.adapters.db_dialects import (
+    DbDialect,
+    ProcedureInfo,
+    ProcedureLookupError,
+    build_dialect,
+)
+from legacy2mcp.config import (
+    DbAdapterSettings,
+    DbProcedureSettings,
+    DbQuerySettings,
+    DbTableSettings,
+)
 from legacy2mcp.schema.sql_to_jsonschema import param_type_to_jsonschema, sql_type_to_jsonschema
 
 logger = logging.getLogger("legacy2mcp.db")
@@ -47,7 +65,7 @@ class DbAdapter(BaseAdapter):
         self.settings = settings
         self.dialect = dialect or build_dialect(settings.dialect)
         self._conn: Any = None
-        # tool name -> ("table_select" | "table_insert" | "query", spec)
+        # tool name -> ("table_select" | "table_insert" | "query" | "procedure", spec)
         self._tool_index: dict[str, tuple[str, Any]] = {}
 
     def _get_conn(self) -> Any:
@@ -76,6 +94,17 @@ class DbAdapter(BaseAdapter):
                 )
                 continue
             tools.append(self._query_tool(query))
+
+        for procedure in self.settings.procedures:
+            if not procedure.read_only and not self.settings.allow_write_operations:
+                logger.info(
+                    "Skipping procedure '%s' on adapter '%s': procedures count as writes unless "
+                    "marked read_only, and allow_write_operations is false.",
+                    procedure.name,
+                    self.adapter_id,
+                )
+                continue
+            tools.append(self._procedure_tool(conn, procedure))
 
         return tools
 
@@ -202,6 +231,47 @@ class DbAdapter(BaseAdapter):
             },
         )
 
+    def _procedure_tool(self, conn: Any, procedure: DbProcedureSettings) -> ToolDefinition:
+        try:
+            info = self.dialect.describe_procedure(conn, procedure.name, procedure.db_schema)
+        except ProcedureLookupError as exc:
+            raise AdapterError(f"Procedure on adapter '{self.adapter_id}': {exc}") from exc
+
+        # IN and INOUT parameters are the tool's input; INOUT and OUT come
+        # back in its result. A parameter is required unless the catalog
+        # says it has a default.
+        inputs = [p for p in info.params if not p.is_out]
+        outputs = [p for p in info.params if p.returns_value]
+        out_properties = {p.name: sql_type_to_jsonschema(p.sql_type) for p in outputs}
+        if info.kind == "procedure":
+            output_schema: dict[str, Any] = {"type": "object", "properties": out_properties}
+        else:
+            output_schema = {"type": "array", "items": {"type": "object", "properties": out_properties}}
+
+        tool_name = self._tool_name(f"proc_{procedure.name}")
+        self._tool_index[tool_name] = ("procedure", (procedure, info))
+        # procedures: is postgres-only (see DbAdapterSettings), so "public" is the default schema.
+        qualified = f"{procedure.db_schema or 'public'}.{procedure.name}"
+        return ToolDefinition(
+            name=tool_name,
+            description=procedure.description
+            or f"Call stored {info.kind} '{qualified}' (adapter: {self.adapter_id}).",
+            input_schema={
+                "type": "object",
+                "properties": {p.name: sql_type_to_jsonschema(p.sql_type) for p in inputs},
+                "required": [p.name for p in inputs if not p.has_default],
+                "additionalProperties": False,
+            },
+            output_schema=output_schema,
+            metadata={
+                "adapter_type": "db",
+                "adapter_id": self.adapter_id,
+                "db_procedure": qualified,
+                "db_operation": "call",
+                "write": not procedure.read_only,
+            },
+        )
+
     async def invoke(self, tool_name: str, arguments: dict[str, Any]) -> Any:
         if tool_name not in self._tool_index:
             raise AdapterError(f"Unknown tool '{tool_name}' for adapter '{self.adapter_id}'.")
@@ -216,6 +286,9 @@ class DbAdapter(BaseAdapter):
             if kind == "table_insert":
                 table, allowed_names = spec
                 return self._run_insert(conn, table, allowed_names, arguments)
+            if kind == "procedure":
+                procedure, info = spec
+                return self._run_procedure(conn, procedure, info, arguments)
             return self._run_query(conn, spec, arguments)
         except AdapterError:
             raise
@@ -254,6 +327,19 @@ class DbAdapter(BaseAdapter):
     def _run_query(self, conn: Any, query: DbQuerySettings, arguments: dict[str, Any]) -> list[dict[str, Any]]:
         rows = self.dialect.execute_named(conn, query.sql, arguments)
         return rows[: query.max_rows]
+
+    def _run_procedure(
+        self, conn: Any, procedure: DbProcedureSettings, info: ProcedureInfo, arguments: dict[str, Any]
+    ) -> Any:
+        rows = self.dialect.call_procedure(
+            conn, info, procedure.db_schema, arguments, read_only=procedure.read_only
+        )
+        if info.kind == "function":
+            return rows[: procedure.max_rows]
+        # A procedure returns at most one row: its OUT and INOUT values.
+        out_names = [p.name for p in info.params if p.returns_value]
+        row = rows[0] if rows else {}
+        return {name: row.get(name) for name in out_names}
 
     def close(self) -> None:
         if self._conn is not None:

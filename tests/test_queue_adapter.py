@@ -74,12 +74,14 @@ def _settings(**overrides) -> QueueAdapterSettings:
     return QueueAdapterSettings.model_validate(config)
 
 
-def _app(tmp_path, broker, **overrides) -> Legacy2McpApp:
+def _app(tmp_path, broker, authorization=None, **overrides) -> Legacy2McpApp:
     config = {"url_env": "ORDERS_AMQP_URL", "queues": [ORDER_EVENTS]}
     config.update(overrides)
     app_config = Legacy2McpConfig(
         server=ServerConfig(name="queues"),
-        adapters=[AdapterConfig(id="orders_mq", type="queue", config=config)],
+        adapters=[
+            AdapterConfig(id="orders_mq", type="queue", config=config, authorization=authorization)
+        ],
         security=SecurityConfig(audit=AuditConfig(enabled=True, path=str(tmp_path / "audit.log"))),
     )
     original = queue_adapter.build_broker
@@ -144,6 +146,24 @@ def test_no_tool_takes_a_queue_name():
     }
     assert peek.metadata["side_effect"] == "read" and peek.metadata["write"] is False
     assert publish.metadata["side_effect"] == "write" and publish.metadata["write"] is True
+
+
+def test_peek_false_drops_the_peek_tool_but_keeps_publish():
+    queues = [{**ORDER_EVENTS, "peek": False}, {"name": "audit.log", "direction": "read"}]
+    adapter = QueueAdapter(
+        "orders_mq", _settings(allow_write_operations=True, queues=queues), broker=FakeBroker()
+    )
+    assert [t.name for t in adapter.discover_tools()] == [
+        "orders_mq_publish_order_events",
+        "orders_mq_peek_audit_log",
+    ]
+
+
+def test_peek_description_says_it_requeues():
+    [peek] = QueueAdapter("orders_mq", _settings(), broker=FakeBroker()).discover_tools()
+    assert "redelivered" in peek.description
+    assert "delivery-limit" in peek.description
+    assert peek.description.endswith("Order status changes.")
 
 
 async def test_describe_capabilities_labels_publish_as_a_write(tmp_path):
@@ -343,6 +363,138 @@ def test_defaults():
     assert settings.max_body_bytes == 65536
     assert settings.queues[0].direction == "both"
     assert settings.queues[0].max_messages == 10
+    assert settings.queues[0].peek is True
+
+
+# --- adapters[].authorization -------------------------------------------------
+# Patterns are globs over the tool name without the `orders_mq_` prefix, so
+# a queue's tools are `peek_<queue>` and `publish_<queue>`.
+
+QUEUES_WITH_AUDIT = [ORDER_EVENTS, {"name": "audit.log", "direction": "read"}]
+
+
+def _tool_names(app) -> set[str]:
+    return set(app._tools) - {"describe_capabilities"}
+
+
+def test_a_queue_adapter_accepts_an_authorization_block():
+    loaded = Legacy2McpConfig.model_validate(
+        {
+            "adapters": [
+                {
+                    "id": "orders_mq",
+                    "type": "queue",
+                    "config": {"url_env": "ORDERS_AMQP_URL", "queues": [ORDER_EVENTS]},
+                    "authorization": {
+                        "allowed_tool_patterns": ["peek_*"],
+                        "denied_tool_patterns": ["publish_*"],
+                    },
+                }
+            ]
+        }
+    )
+    authorization = loaded.adapters[0].authorization
+    assert authorization.allowed_tool_patterns == ["peek_*"]
+    assert authorization.denied_tool_patterns == ["publish_*"]
+
+
+def test_allow_patterns_keep_only_the_matching_queue_tools(tmp_path):
+    app = _app(
+        tmp_path,
+        FakeBroker(),
+        authorization={"allowed_tool_patterns": ["peek_order_events", "publish_*"]},
+        allow_write_operations=True,
+        queues=QUEUES_WITH_AUDIT,
+    )
+    try:
+        assert _tool_names(app) == {
+            "orders_mq_peek_order_events",
+            "orders_mq_publish_order_events",
+        }
+    finally:
+        app.close()
+
+
+def test_deny_patterns_hide_publish_and_keep_peek(tmp_path):
+    app = _app(
+        tmp_path,
+        FakeBroker(),
+        authorization={"denied_tool_patterns": ["publish_*"]},
+        allow_write_operations=True,
+        queues=QUEUES_WITH_AUDIT,
+    )
+    try:
+        assert _tool_names(app) == {"orders_mq_peek_order_events", "orders_mq_peek_audit_log"}
+    finally:
+        app.close()
+
+
+def test_deny_wins_over_allow_for_a_queue_tool(tmp_path):
+    app = _app(
+        tmp_path,
+        FakeBroker(),
+        authorization={"allowed_tool_patterns": ["*"], "denied_tool_patterns": ["peek_audit_*"]},
+        queues=QUEUES_WITH_AUDIT,
+    )
+    try:
+        assert _tool_names(app) == {"orders_mq_peek_order_events"}
+    finally:
+        app.close()
+
+
+def test_a_pattern_cannot_expose_publish_when_writes_are_off(tmp_path):
+    app = _app(
+        tmp_path,
+        FakeBroker(),
+        authorization={"allowed_tool_patterns": ["*", "publish_*", "publish_order_events"]},
+        queues=QUEUES_WITH_AUDIT,
+    )
+    try:
+        assert _tool_names(app) == {"orders_mq_peek_order_events", "orders_mq_peek_audit_log"}
+    finally:
+        app.close()
+
+
+def test_a_pattern_cannot_bring_back_a_peek_turned_off(tmp_path):
+    app = _app(
+        tmp_path,
+        FakeBroker(),
+        authorization={"allowed_tool_patterns": ["peek_*"]},
+        queues=[{**ORDER_EVENTS, "peek": False}],
+    )
+    try:
+        assert _tool_names(app) == set()
+    finally:
+        app.close()
+
+
+async def test_a_hidden_queue_tool_answers_unknown_tool_and_is_not_described(tmp_path):
+    broker = FakeBroker({"order-events": [QueueMessage(body=b'{"orderId": 1}')]})
+    app = _app(
+        tmp_path,
+        broker,
+        authorization={"denied_tool_patterns": ["publish_*"]},
+        allow_write_operations=True,
+    )
+    try:
+        with pytest.raises(ValueError, match="Unknown tool: 'orders_mq_publish_order_events'"):
+            await app._dispatch("orders_mq_publish_order_events", {"orderId": 1})
+        assert broker.published == []
+        caps = await _call(app, "describe_capabilities", {})
+        assert [t["name"] for t in caps["tools"]] == ["orders_mq_peek_order_events"]
+        assert (await _call(app, "orders_mq_peek_order_events", {}))["count"] == 1
+    finally:
+        app.close()
+
+
+def test_a_publish_pattern_with_writes_off_logs_that_it_matches_nothing(tmp_path, caplog):
+    with caplog.at_level("WARNING"):
+        app = _app(tmp_path, FakeBroker(), authorization={"allowed_tool_patterns": ["publish_*"]})
+    try:
+        assert _tool_names(app) == set()
+        assert "'publish_*' matches none of its discovered tools" in caplog.text
+    finally:
+        app.close()
 
 
 # --- RabbitMqBroker against a fake pika -----------------------------------------

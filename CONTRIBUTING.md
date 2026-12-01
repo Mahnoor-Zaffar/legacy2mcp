@@ -19,9 +19,10 @@ issues, not this file -- but in short, the biggest gaps today are:
   peeks at RabbitMQ queues; Kafka, SQS and consuming for real are still
   future work.
 - **Stored-procedure calling** -- `discover --stored-procs` already reads
-  a live procedure/function catalog; calling one at runtime (same
-  named-parameter posture the `db` adapter already uses for tables) is
-  still future work.
+  a live procedure/function catalog, and the `db` adapter can call a
+  Postgres one listed under `procedures:`; SQL Server and Oracle calling,
+  and converting a `--stored-procs` contract in `init --from-contract`,
+  are still future work.
 - **A direct `init --db-dialect ... --db-dsn-env ...` entry point** --
   today a `db` config only comes from a repo scan (ORM detection) or a
   hand-written config; there's no live "point at a database and get a
@@ -127,7 +128,12 @@ config-generation logic with no network or LLM calls involved.
 
 ## Code style
 
-No enforced formatter/linter is wired into CI yet -- match the existing
+CI runs `ruff check .` (pinned in the `dev` extras, configured under
+`[tool.ruff]` in `pyproject.toml`): pyflakes errors such as unused imports
+and variables, syntax and statement-level pycodestyle errors, and import
+sorting. Line length is not enforced, and no formatter is enforced yet.
+Run `ruff check .` before opening a PR; `ruff check --fix .` fixes most
+findings, including import order. Beyond that, match the existing
 style: type hints throughout, `pydantic` models for config, dataclasses for
 plain data, comments only where the *why* isn't obvious from the code
 itself (a non-obvious constraint, a workaround, a subtlety a reader would

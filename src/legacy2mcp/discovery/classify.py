@@ -26,9 +26,10 @@ from legacy2mcp.discovery.llm import OpenAiLlmClient
 from legacy2mcp.discovery.scan import DbFinding, RouteFinding, ScanResult, SoapFinding
 
 # source_kind values that `init --from-contract` can actually turn into a
-# runnable adapter today. db_proc has no runtime adapter yet (see
-# docs/roadmap.md) -- its contract entries are documentation only, and get
-# skipped with an explanatory TODO rather than silently dropped.
+# runnable adapter today. db_proc entries aren't converted yet (the db
+# adapter can call a Postgres procedure listed by hand under its
+# `procedures:`) -- they get skipped with an explanatory TODO rather than
+# silently dropped.
 _INVOCABLE_SOURCE_KINDS = {"rest", "queue"}
 
 # What a queue contract's side_effect says about the queue's direction.
@@ -381,7 +382,8 @@ def build_config_from_contract(contract: LegacyInterfaceContract) -> tuple[dict,
     if not invocable:
         raise ContractError(
             "This contract has no operations `init --from-contract` can turn into a runnable "
-            "tool yet (db_proc has no runtime adapter -- see docs/roadmap.md)."
+            "tool yet (db_proc has no runtime adapter of its own -- its entries go under a db "
+            "adapter's procedures: by hand, see docs/configuration.md)."
         )
     if kinds_present == {"queue"}:
         return _queue_config_from_contract(invocable, todos)

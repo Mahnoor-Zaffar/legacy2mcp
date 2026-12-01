@@ -53,8 +53,9 @@ adapters:
 
         # A peek requeues every message it looks at, which marks them
         # redelivered and (on a quorum queue with a delivery-limit) can
-        # count as a delivery. Use direction: write on a queue where that
-        # matters, so it gets no peek tool.
+        # count as a delivery. On a queue where that matters, set
+        # peek: false (it keeps the publish tool) or use direction: write,
+        # so it gets no peek tool.
         - name: payment-commands
           direction: write
           fields:

@@ -36,8 +36,15 @@
   real-world mileage -- see `docs/security.md`.
 - **OAuth for the HTTP transport**, for per-caller identity instead of
   one shared bearer token. (planned, not implemented)
-- Fine-grained authorization: map an identity's role or attributes to
-  an allowed tool-name pattern (`select_*`, `get_*`, etc.). (planned)
+- Fine-grained authorization (#17):
+  - ✅ Per-adapter `allowed_tool_patterns` / `denied_tool_patterns`
+    (`select_*`, `get_*`, ...), applied after discovery so the write gate
+    stays the ceiling; a hidden tool answers `Unknown tool`.
+  - ✅ Caller roles: `authorization.stdio_role` over stdio, one bearer
+    token per role over HTTP, and the role in every audit line.
+  - Per-role tool patterns. (planned, next)
+  - Attribute-based rules, OAuth/JWT principals, per-role rate limits.
+    (planned)
 - OAuth2 auth for SOAP endpoints (basic auth only today). (planned)
 
 ## v0.2.x -- REST adapter + `legacy2mcp init`
@@ -201,13 +208,15 @@ milestone by milestone in [v2-gap-analysis.md](v2-gap-analysis.md):
   and `init --from-contract` turns a `discover --queue-config` contract
   into one. Still to do: Kafka peek (a throwaway consumer group with no
   commits), SQS, named exchanges, and consuming for real (ack/commit) as a
-  write behind `allow_write_operations`. Streaming subscriptions are out
+  write behind `allow_write_operations`, opted into per queue. Streaming subscriptions are out
   of scope for request/response tools.
-- **Stored-procedure calling** (`type: db`, extended): `legacy2mcp
-  discover --stored-procs` already reads a live procedure/function catalog
-  into a contract; calling one at runtime -- with the same named,
-  parameterized-only posture the `db` adapter already uses for tables and
-  queries -- is still future work.
+- **Stored-procedure calling, the rest of it** (`type: db`, extended): the
+  `db` adapter can call a Postgres procedure or function listed under
+  `procedures:` (see [configuration.md](configuration.md)). Still to do:
+  SQL Server (`{call proc(?, ?)}` via pyodbc) and Oracle
+  (`cursor.callproc()` with bind variables for OUT parameters), overloaded
+  procedures, and letting `init --from-contract` turn a `discover
+  --stored-procs` contract into a `procedures:` list instead of skipping it.
 - Multi-step workflow composition with human-in-the-loop approval
   gates (chain several tools into one guarded operation).
 - OpenTelemetry tracing export (spans per tool call) alongside the

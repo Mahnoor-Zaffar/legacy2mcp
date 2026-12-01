@@ -9,7 +9,11 @@ that isn't in config:
     takes up to `max_messages` messages without acknowledging them and
     hands every one straight back to the queue (on RabbitMQ:
     `basic_get(auto_ack=False)` N times, then `basic_nack(multiple=True,
-    requeue=True)`), stopping early at `timeout_seconds`.
+    requeue=True)`), stopping early at `timeout_seconds`. Handing a message
+    back is not free: RabbitMQ marks it `redelivered`, and on a quorum queue
+    with a `delivery-limit` each peek counts as a delivery, so repeated
+    peeks can dead-letter it. The tool's description says so, and a queue
+    can turn its peek tool off with `peek: false`.
   * `publish_<queue>` (direction `write` or `both`): a write, so it only
     exists when `allow_write_operations: true`. The body is the tool's
     arguments as a JSON object, validated against the queue's `fields`.
@@ -221,7 +225,14 @@ class QueueAdapter(BaseAdapter):
         tools: list[ToolDefinition] = []
         for queue in self.settings.queues:
             if queue.direction in ("read", "both"):
-                tools.append(self._peek_tool(queue))
+                if queue.peek:
+                    tools.append(self._peek_tool(queue))
+                else:
+                    logger.info(
+                        "Skipping peek tool for queue '%s' on adapter '%s': peek is false.",
+                        queue.name,
+                        self.adapter_id,
+                    )
             if queue.direction in ("write", "both"):
                 if self.settings.allow_write_operations:
                     tools.append(self._publish_tool(queue))
@@ -253,7 +264,9 @@ class QueueAdapter(BaseAdapter):
             description=(
                 f"Look at up to {queue.max_messages} message(s) waiting on queue '{queue.name}' "
                 f"(adapter: {self.adapter_id}) without removing them: each one is returned to "
-                f"the queue. {queue.description}"
+                f"the queue. Returning them is a requeue, so the broker marks them redelivered, "
+                f"and on a quorum queue with a delivery-limit each peek counts toward it (repeated "
+                f"peeks can dead-letter a message). {queue.description}"
             ).strip(),
             input_schema={
                 "type": "object",

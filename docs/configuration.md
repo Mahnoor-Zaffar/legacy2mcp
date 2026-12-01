@@ -62,6 +62,11 @@ adapters:
           params:
             - { name: status, type: string, required: true }
             - { name: since, type: string, required: true }
+      procedures:                   # postgres only so far
+        - name: orders_by_status    # a function: rows come back
+          read_only: true           # runs in a read-only transaction
+        - name: apply_discount      # a write: hidden unless allow_write_operations
+          schema: public
 ```
 
 ```bash
@@ -69,12 +74,38 @@ export ORDERS_DB_DSN=...
 legacy2mcp inspect --config config.yaml   # review the generated tools
 ```
 
+Each entry under `procedures:` becomes a `proc_<name>` tool for that stored procedure or
+function. Only the name is configured: its parameters, their `IN`/`OUT`/`INOUT` modes and
+whether it's a procedure or a function are read from the live catalog at startup. `IN`
+and `INOUT` parameters are the tool's arguments (required unless the parameter has a
+default), and `INOUT` and `OUT` values come back in the result:
+
+```sql
+CREATE PROCEDURE apply_discount(IN p_order_id integer, IN p_pct numeric,
+                                INOUT p_note text, OUT p_new_total numeric) ...
+```
+
+```text
+orders_proc_apply_discount({"p_order_id": 1, "p_pct": 10, "p_note": "vip"})
+-> {"p_note": "vip (-10%)", "p_new_total": "9.45"}
+```
+
+A function's result set comes back as rows, capped at `max_rows` (default 200), with its
+`OUT` (or `RETURNS TABLE`) columns as the keys. Every procedure counts as a write, since
+the catalog can't say what it does: it stays hidden unless `allow_write_operations: true`,
+or unless you mark it `read_only: true`, in which case it runs in a read-only transaction
+and Postgres refuses any table write it attempts (a read-only transaction doesn't stop
+everything, e.g. `nextval()` on a sequence or calls out to other systems). Overloaded
+procedures, parameters with no name, and procedures that `COMMIT` or `ROLLBACK` themselves
+(the call runs inside the driver's transaction) aren't supported yet.
+
 Columns are introspected from the live schema at startup, the same way SOAP operation
 schemas come from the WSDL -- there's nothing to hand-maintain. **There is no path from
 the LLM to arbitrary SQL, ever**: it can only call `select_<table>` / `insert_<table>` for
-tables listed under `tables:`, or a `query_<name>` tool whose SQL you wrote under
-`queries:` -- the LLM supplies only the placeholder values a query's `params` declare,
-never SQL text. A production-shaped template lives at
+tables listed under `tables:`, a `query_<name>` tool whose SQL you wrote under
+`queries:`, or a `proc_<name>` tool for a procedure listed under `procedures:` -- the LLM
+supplies only the placeholder values a query's `params` declare or a procedure's
+parameter values, never SQL text or a procedure name. A production-shaped template lives at
 [`examples/db/config.template.yaml`](../examples/db/config.template.yaml).
 
 ## Point it at your own REST API
@@ -140,6 +171,7 @@ adapters:
         - name: order-events
           direction: both           # read -> peek, write -> publish, both -> both
           max_messages: 10
+          peek: true                # false: no peek tool for this queue (see below)
           fields:
             - { name: orderId, type: integer, required: true }
             - { name: status, type: string }
@@ -161,8 +193,10 @@ the queues listed here:
   `truncated` is true when the peek stopped at its limit, so more messages may be waiting. A
   body that is valid JSON comes back parsed, anything else as text; a body over
   `max_body_bytes` is cut short and flagged `"body_truncated": true`. Peeked messages come
-  back marked `redelivered` -- see [security.md](security.md#queue-adapter-rabbitmq) for what
-  a peek does to a live queue.
+  back marked `redelivered`, and on a quorum queue with a `delivery-limit` every peek counts
+  as a delivery, so repeated peeks can dead-letter a message. The tool's own description
+  says this, so the model sees it too. Set `peek: false` on a queue to drop its peek tool;
+  see [security.md](security.md#queue-adapter-rabbitmq) for what a peek does to a live queue.
 - **`orders_mq_publish_order_events`** (a write, for `write` and `both` queues) only exists
   with `allow_write_operations: true`. Its arguments are the queue's `fields`, sent as one
   JSON message through the default exchange:
@@ -177,18 +211,30 @@ Every call opens its own connection and closes it when done. `legacy2mcp init
 `url_env: LEGACY_AMQP_URL` and writes off. A template lives at
 [`examples/queue/config.template.yaml`](../examples/queue/config.template.yaml).
 
+An adapter-level `authorization` block works here as for every other adapter (see
+[Authorization](#authorization)); a queue's tools are `peek_<queue>` and `publish_<queue>`
+without the adapter prefix:
+
+```yaml
+    authorization:
+      allowed_tool_patterns: ["peek_*"]   # serve only the peek tools
+      denied_tool_patterns: ["peek_audit_*"]
+```
+
 ## Configuration reference
 
 | Key | Default | Meaning |
 |---|---|---|
 | `server.name` | `legacy2mcp` | MCP server name reported to clients |
 | `server.transport` | `stdio` | `stdio`, or `http` for Streamable HTTP (see [HTTP transport](#http-transport)) |
-| `server.host` | `127.0.0.1` | `http` only: the address to listen on; any non-loopback address needs `server.token_env` |
+| `server.host` | `127.0.0.1` | `http` only: the address to listen on; any non-loopback address needs `server.token_env` or `authorization.roles` |
 | `server.port` | `8000` | `http` only |
 | `server.path` | `/mcp` | `http` only: the MCP endpoint's path |
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
 | `adapters[].type` | — | `soap`, `db`, `rest`, or `queue` (RabbitMQ) |
+| `adapters[].authorization` | unset | allow/deny tool patterns (see [Authorization](#authorization)) |
+| `authorization` | unset | caller roles (see [Authorization](#authorization)) |
 
 **SOAP adapter config:**
 
@@ -243,6 +289,7 @@ Every call opens its own connection and closes it when done. `legacy2mcp init
 | `adapters[].config.queues[].name` / `.description` | — | one allowlisted queue |
 | `adapters[].config.queues[].direction` | `both` | `read` (peek tool), `write` (publish tool), or `both` |
 | `adapters[].config.queues[].max_messages` | `10` | most messages one peek returns |
+| `adapters[].config.queues[].peek` | `true` | `false` drops this queue's peek tool (a peek requeues, which sets `redelivered` and counts toward a quorum queue's `delivery-limit`) |
 | `adapters[].config.queues[].fields[].name` / `.type` / `.required` / `.description` | — / `string` / `false` | the publish tool's arguments; `type` is `string`, `integer`, `number`, `boolean`, `object`, or `array` |
 
 **Security config:**
@@ -278,3 +325,58 @@ and writes-off defaults as over stdio. A client sends
 `Authorization: Bearer <token>` on every request; without it, or with
 another token, the answer is `401`. See
 [docs/security.md](security.md#the-http-transport) for what is checked.
+
+## Authorization
+
+Two optional blocks narrow what callers can do and record who they are.
+Without them, every discovered tool is served and `server.token_env` works
+as described above.
+
+```yaml
+server:
+  transport: http
+authorization:
+  stdio_role: operator              # over stdio, the role is this
+  roles:                            # over HTTP, the role is whose token the request carries
+    reader:   {token_env: L2M_READER_TOKEN}
+    operator: {token_env: L2M_OPERATOR_TOKEN}
+adapters:
+  - id: orders
+    type: db
+    config: {...}
+    authorization:                  # sibling of config, so it works for every adapter type
+      allowed_tool_patterns: ["select_*", "query_*"]
+      denied_tool_patterns: ["query_internal_*"]
+```
+
+**Tool patterns.** `allowed_tool_patterns` and `denied_tool_patterns` are
+case-sensitive globs (`*`, `?`, `[...]`) over the adapter's tool names,
+written without the `<adapter_id>_` prefix: `select_*` matches
+`orders_select_customers`. A tool is served only if it matches an allowed
+pattern (when the list is set; an empty list allows nothing) and no denied
+pattern. Deny wins. The patterns apply to what the adapter discovered, so
+`allow_write_operations`, `include_operations` / `exclude_operations`,
+the DB/REST `write` flags and a queue's `direction` / `peek` stay the
+ceiling: `["*"]` never brings back a write the adapter hid, such as a
+queue's `publish_*` tool while writes are off. A hidden tool is left out of `tools/list` and
+`describe_capabilities`, and calling it answers `Unknown tool`, the same as
+a tool that doesn't exist. A pattern that matches no discovered tool logs a
+warning at startup. Per-role patterns are not supported yet, and a `roles`
+key under an adapter's `authorization` fails to load.
+
+**Roles.** Each role's bearer token is read from its own environment
+variable. Over HTTP a request must carry one of the role tokens or
+`server.token_env`'s token, compared in constant time against all of them.
+Two entries sharing a token, or a role whose variable is unset, stop `run`
+at startup. When `roles` is set, `stdio_role` must name one of them. The
+role goes into every audit line as `identity`: `"stdio:operator"`,
+`"http:reader"`, or `"http:server.token_env"` for a caller that sent
+`server.token_env`'s token. A caller with no role is logged as
+`"unknown"`, as before. Role names use letters, digits, `_` and `-`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `authorization.stdio_role` | — | the role recorded for stdio callers |
+| `authorization.roles.<name>.token_env` | — | `http` only: the environment variable holding that role's bearer token |
+| `adapters[].authorization.allowed_tool_patterns` | unset (all) | globs a tool must match to be served |
+| `adapters[].authorization.denied_tool_patterns` | `[]` | globs that hide a tool; deny wins |

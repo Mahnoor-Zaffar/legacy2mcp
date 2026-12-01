@@ -173,6 +173,42 @@ def test_argparse_subcommand_entry_points():
     ]
 
 
+def test_argparse_bare_handler_in_a_class():
+    result = _analyze("tool/cli.py", """
+        from tool.commands import sync
+
+        def serve(args): ...
+        def build(args): ...
+
+        class App:
+            sub.add_parser("early").set_defaults(func=serve)
+
+            def serve(args): ...
+            def sync(args): ...
+            def stop(args): ...
+
+            sub.add_parser("serve").set_defaults(func=serve)
+            sub.add_parser("sync").set_defaults(func=sync)
+            sub.add_parser("build").set_defaults(func=build)
+
+            def register(self, sub):
+                sub.add_parser("inner").set_defaults(func=serve)
+                sub.add_parser("stop").set_defaults(func=stop)
+
+            if sub:
+                def extra(self, sub):
+                    sub.add_parser("extra").set_defaults(func=serve)
+    """)
+    assert [(e.name, e.handler) for e in result.entry_points] == [
+        ("cli early", "tool/cli.py::serve"),
+        ("cli serve", "tool/cli.py::App.serve"),
+        ("cli sync", "tool/cli.py::App.sync"),
+        ("cli build", "tool/cli.py::build"),
+        ("cli inner", "tool/cli.py::serve"),  # not App.serve: a method body can't see it
+        ("cli extra", "tool/cli.py::serve"),
+    ]
+
+
 def test_argparse_subcommands_in_helpers_and_classes():
     result = _analyze("tool/cli.py", """
         def migrate(args): ...
@@ -199,6 +235,32 @@ def test_argparse_subcommands_in_helpers_and_classes():
         ("cli adduser", "tool/cli.py::adduser"),
         ("cli serve", "tool/cli.py::App.serve"),
     ]
+
+
+def test_cli_command_name_keyword():
+    result = _analyze("cli.py", """
+        import click
+        import typer
+
+        app = typer.Typer()
+
+        @click.group()
+        def cli():
+            pass
+
+        @cli.command(name="export")
+        def export_orders():
+            pass
+
+        @app.command(name="list", help="List orders.")
+        def list_cmd():
+            pass
+
+        @cli.command(help="No name given.")
+        def sync_all():
+            pass
+    """)
+    assert sorted(e.name for e in result.entry_points) == ["cli export", "cli list", "cli sync-all"]
 
 
 def test_django_urls_emit_any_routes_and_mounts():

@@ -196,13 +196,14 @@ A few things worth knowing:
   `discover`'s auto-demo for it waits until that variable is set. A
   contract that mixes REST and queue operations converts the REST ones and
   skips the queues with a TODO to convert them in their own run.
-- **Stored procedures are documented, not runnable yet.** `--stored-procs`
-  still produces real contract entries -- there's no adapter to actually
-  *call* one today (see [docs/roadmap.md](roadmap.md)), so `init
-  --from-contract` skips them with a clear TODO rather than pretending they
-  work. Same reason `discover`'s auto-demo (above) has nothing to launch
-  for a contract made up only of those -- it says so and just exits with
-  the contract already written, rather than failing the whole command.
+- **Stored procedures are documented, not converted yet.** `--stored-procs`
+  still produces real contract entries, but `init --from-contract` skips
+  them with a clear TODO rather than pretending they work: a stored
+  procedure is called by listing it under a `db` adapter's `procedures:` by
+  hand (Postgres only so far, see [configuration.md](configuration.md)).
+  Same reason `discover`'s auto-demo (above) has nothing to launch for a
+  contract made up only of those -- it says so and just exits with the
+  contract already written, rather than failing the whole command.
 - **Every generated server also gets a `describe_capabilities` tool** for
   free -- a connected agent can call it to ask "what can this system do?"
   (every tool's description, side effect, confidence, required fields,
