@@ -108,15 +108,22 @@ def _operation_from_group(
     for entry in entries:
         request = entry.get("request", {})
         parsed_url = urlsplit(request.get("url", ""))
+        # A request counts once per field, however often the key repeats in
+        # it (`?tag=a&tag=b`, or the same name in the query and the body).
+        seen: set[str] = set()
         for key, value in parse_qsl(parsed_url.query):
             obs = observations.setdefault(key, {"location": "query", "values": set(), "present": 0, "types": set()})
-            obs["present"] += 1
+            if key not in seen:
+                seen.add(key)
+                obs["present"] += 1
             obs["values"].add(value)
             obs["types"].add(_infer_scalar_type(value))
 
         for key, value in _body_fields(entry).items():
             obs = observations.setdefault(key, {"location": "body", "values": set(), "present": 0, "types": set()})
-            obs["present"] += 1
+            if key not in seen:
+                seen.add(key)
+                obs["present"] += 1
             # A null says the field was empty, not what type it holds.
             if value is not None:
                 obs["types"].add(_json_value_type(value))
