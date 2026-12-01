@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`discover --postman-file` reads string URLs without a scheme**: a
+  request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
+  kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so
+  the generated REST endpoint could never be reached. The host is now
+  dropped the way Postman reads these URLs.
 - **`analyze` reads `name=` on click and typer commands**: a command
   declared as `@cli.command(name="scan")` is now reported as `cli scan`
   instead of being named after its function (`cli scan-command`). Flow ids
