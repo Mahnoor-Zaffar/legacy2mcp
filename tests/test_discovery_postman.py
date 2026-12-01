@@ -72,6 +72,31 @@ def test_path_templating_and_query_param(tmp_path):
     assert query_field.required is False
 
 
+def test_a_repeated_query_key_is_one_param(tmp_path):
+    items = [
+        {"name": "Tagged", "request": {"method": "GET", "url": "https://api.example.com/x?tag=a&tag=b"}},
+        {
+            "name": "Paged",
+            "request": {
+                "method": "GET",
+                "url": {
+                    "raw": "https://api.example.com/y?limit=10&limit=all&page=1&page=2.5",
+                    "path": ["y"],
+                    "query": [
+                        {"key": "limit", "value": "10"},
+                        {"key": "limit", "value": "all"},
+                        {"key": "page", "value": "1"},
+                        {"key": "page", "value": "2.5"},
+                    ],
+                },
+            },
+        },
+    ]
+    tagged, paged = contract_from_postman(_write_items(tmp_path, items)).operations
+    assert [(f.name, f.location, f.type) for f in tagged.fields] == [("tag", "query", "string")]
+    assert [(f.name, f.type) for f in paged.fields] == [("limit", "string"), ("page", "number")]
+
+
 def test_body_fields_inferred_from_raw_json_example(tmp_path):
     contract = contract_from_postman(_write_collection(tmp_path))
     create_order = next(op for op in contract.operations if op.name == "Orders_Create_Order")
