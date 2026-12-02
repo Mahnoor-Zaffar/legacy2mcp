@@ -13,6 +13,7 @@ This guide was tested on 2 December 2026 against:
 | Server | HAPI FHIR public test server, `https://hapi.fhir.org/baseR4` |
 | FHIR version | R4, `4.0.1` |
 | HAPI version reported by `/metadata` | `8.13.10-SNAPSHOT/6bd250944e/2026-09-25` |
+| OpenAPI document | OpenAPI `3.0.1` at `/api-docs` |
 
 The public server is shared and its contents can change. Use only synthetic
 test data. Never send real patient data to it.
@@ -44,8 +45,8 @@ legacy2mcp init \
 ```
 
 On the tested server, legacy2mcp checked `/openapi.json`, `/swagger.json`,
-`/v1/openapi.json`, and `/api/openapi.json`. HAPI did not serve an OpenAPI or
-Swagger document at any of those paths, so the command warned:
+`/v1/openapi.json`, and `/api/openapi.json`. Each returned 404, so the command
+warned:
 
 ```text
 No OpenAPI/Swagger spec found at https://hapi.fhir.org/baseR4
@@ -76,9 +77,46 @@ security:
     path: ./legacy2mcp-audit.log
 ```
 
-This result is expected for a FHIR server that publishes a
-`CapabilityStatement` but no OpenAPI document. Automatic FHIR discovery is not
-implemented yet.
+HAPI does publish an OpenAPI document, but at `/api-docs`, which
+`init --rest-url` does not currently probe. The warning means no document was
+found at the paths legacy2mcp tried, not that the server has no OpenAPI
+document.
+
+## Use HAPI's OpenAPI document carefully
+
+Download the document and pass it through the file based discovery path:
+
+```bash
+curl -fsS \
+  'https://hapi.fhir.org/baseR4/api-docs' \
+  -o hapi-openapi.yaml
+
+legacy2mcp discover \
+  --openapi-file hapi-openapi.yaml \
+  --out contract.yaml \
+  --no-chat
+```
+
+On the tested version this produced 4,611 high confidence operations: 1,932
+GET, 2,241 POST, and 146 each of PUT, PATCH, and DELETE. It found endpoints
+including `get__Patient`, `get__Patient_id`, and `get__Patient__history`.
+
+Do not turn that whole contract into an MCP server. Even with writes hidden,
+about 1,900 GET tools would be an impractical tool list and an unnecessarily
+wide PHI exposure surface. Review `contract.yaml` and delete every operation
+except the small set your workflow needs. Then generate the config from the
+reduced contract:
+
+```bash
+legacy2mcp init \
+  --from-contract contract.yaml \
+  --out fhir.yaml \
+  --no-chat
+```
+
+Review the resulting config again before `inspect` or `run`. For a very small
+integration, writing the explicit allowlist below is simpler and makes the
+security boundary easier to review.
 
 ## Add a small read only allowlist
 
@@ -149,12 +187,20 @@ legacy2mcp inspect --config fhir.yaml
 legacy2mcp run --config fhir.yaml
 ```
 
-For an authenticated server, keep the token out of YAML:
+For an authenticated server, keep the token out of YAML. `auth` belongs inside
+the adapter's `config` block, next to `base_url`:
 
 ```yaml
-auth:
-  type: bearer
-  token_env: FHIR_BEARER_TOKEN
+adapters:
+  - id: fhir
+    type: rest
+    config:
+      base_url: https://fhir.example.com/r4
+      auth:
+        type: bearer
+        token_env: FHIR_BEARER_TOKEN
+      allow_write_operations: false
+      endpoints: [] # Add only the reviewed endpoints this workflow needs.
 ```
 
 Set `FHIR_BEARER_TOKEN` in the process environment that starts legacy2mcp.
@@ -166,7 +212,9 @@ FHIR requests commonly carry protected health information in patient IDs,
 names, dates, identifiers, search terms, and request bodies. legacy2mcp writes
 tool arguments to `security.audit.path` when a call starts. It records the tool
 name, caller identity, arguments, timestamp, duration, and outcome. It does not
-write the successful response body to this audit log.
+write the successful response body to this audit log. A failed REST call also
+records the error text, which can contain the full request URL. Patient IDs in
+paths and search values in query strings may therefore appear in error entries.
 
 For a production healthcare system:
 
@@ -184,11 +232,12 @@ For a production healthcare system:
 The public HAPI server is for testing only. Its public accessibility is not a
 reason to upload real PHI.
 
-## Current FHIR discovery gap
+## CapabilityStatement discovery gap
 
-FHIR requires REST servers to provide their capabilities at `[base]/metadata`,
-but that document is not OpenAPI. CapabilityStatement based discovery would
-need to:
+Some FHIR servers do not publish OpenAPI, and an available OpenAPI document can
+be too broad for the intended workflow. FHIR requires REST servers to provide
+their capabilities at `[base]/metadata`, but that document is not OpenAPI.
+CapabilityStatement based discovery would need to:
 
 1. Fetch `/metadata` as `application/fhir+json` and validate that it is a
    `CapabilityStatement` for a REST server.
@@ -203,7 +252,9 @@ need to:
    declarations without copying credentials into config.
 
 Until that discovery path exists, use a reviewed endpoint allowlist like the
-one above, or use a server supplied OpenAPI document with `init --rest-url`.
+one above. When a server supplies OpenAPI at a known URL, download and review it
+with `discover --openapi-file`; use `init --rest-url` only when the server
+publishes the document at one of the paths legacy2mcp probes.
 
 ## Gotchas
 
