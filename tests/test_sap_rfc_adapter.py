@@ -271,7 +271,19 @@ def test_namespaced_names_are_mcp_safe_and_collisions_are_rejected():
 
 
 @pytest.mark.parametrize(
-    "name", ["RFC_READ_TABLE", "BAPI_TRANSACTION_COMMIT", "BAPI_TRANSACTION_ROLLBACK"]
+    "name",
+    [
+        "rfc_read_table",
+        "RFC_ABAP_INSTALL_AND_RUN",
+        "SXPG_COMMAND_EXECUTE",
+        "SXPG_CALL_SYSTEM",
+        "BBP_RFC_READ_TABLE",
+        "/BODS/RFC_READ_TABLE",
+        "RFC_GET_TABLE_ENTRIES",
+        "TABLE_ENTRIES_GET_VIA_RFC",
+        "BAPI_TRANSACTION_COMMIT",
+        "BAPI_TRANSACTION_ROLLBACK",
+    ],
 )
 def test_dangerous_and_internal_functions_are_refused(name):
     with pytest.raises(ValidationError, match="cannot be exposed"):
@@ -321,6 +333,23 @@ async def test_invoke_uses_a_fresh_connection_timeout_and_json_safe_values():
     assert result["RETURN"] == [{"TYPE": "S", "MESSAGE": "Found"}]
 
 
+async def test_decimal_results_never_use_exponent_notation():
+    factory = FakeConnectionFactory(
+        results={
+            "BAPI_USER_GET_DETAIL": {
+                "DETAIL": {"BALANCE": Decimal("1E+3")},
+                "RETURN": [],
+            }
+        }
+    )
+    adapter, _ = _adapter(factory=factory)
+    adapter.discover_tools()
+
+    result = await adapter.invoke("sap_BAPI_USER_GET_DETAIL", {"USERNAME": "ALICE"})
+
+    assert result["DETAIL"]["BALANCE"] == "1000"
+
+
 @pytest.mark.parametrize("message_type", ["A", "E", "X"])
 async def test_read_bapi_return_errors_raise_adapter_error(message_type):
     factory = FakeConnectionFactory(
@@ -352,6 +381,19 @@ async def test_backend_failures_are_clean_and_do_not_leak_details():
         await adapter.invoke("sap_BAPI_USER_GET_DETAIL", {"USERNAME": "ALICE"})
     assert str(error.value) == "SAP RFC call 'BAPI_USER_GET_DETAIL' failed (RuntimeError)."
     assert "secret host" not in str(error.value)
+
+
+async def test_conversion_failures_are_adapter_errors():
+    adapter, factory = _adapter()
+    adapter.discover_tools()
+
+    with pytest.raises(AdapterError, match=r"failed \(KeyError\)"):
+        await adapter.invoke(
+            "sap_BAPI_USER_GET_DETAIL",
+            {"USERNAME": "ALICE", "FILTER": {"NOT_IN_METADATA": "x"}},
+        )
+
+    assert len(factory.connections) == 1  # discovery only; the call was never opened
 
 
 async def test_unknown_tool_is_an_adapter_error():
@@ -411,3 +453,33 @@ def test_missing_pyrfc_has_a_clean_install_message(monkeypatch):
     monkeypatch.setattr(sap_rfc_adapter.importlib, "import_module", missing)
     with pytest.raises(AdapterError, match="needs a 'pyrfc' module and SAP's NW RFC SDK"):
         build_connection(_settings())
+
+
+def test_connection_error_includes_a_safe_pyrfc_key(monkeypatch):
+    class LogonError(Exception):
+        key = "RFC_LOGON_FAILURE"
+
+    def connection(**parameters):
+        raise LogonError("credentials and host details that must not be shown")
+
+    for name, value in {
+        "SAP_USER": "reader",
+        "SAP_PASSWORD": "secret",
+        "SAP_CLIENT": "100",
+        "SAP_ASHOST": "sap.example.test",
+        "SAP_SYSNR": "00",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        sap_rfc_adapter.importlib,
+        "import_module",
+        lambda name: SimpleNamespace(Connection=connection),
+    )
+
+    with pytest.raises(
+        AdapterError,
+        match=r"Could not open the SAP RFC connection \(LogonError: RFC_LOGON_FAILURE\)",
+    ) as error:
+        build_connection(_settings())
+    assert "credentials" not in str(error.value)
+    assert "sap.example.test" not in str(error.value)

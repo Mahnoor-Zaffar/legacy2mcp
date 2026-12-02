@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import importlib
 import logging
+import re
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any, Callable, Protocol
@@ -51,8 +52,11 @@ def build_connection(settings: SapAdapterSettings) -> SapConnection:
     except ValueError as exc:
         raise AdapterError(str(exc)) from exc
     except Exception as exc:
+        key = getattr(exc, "key", "")
+        safe_key = key if isinstance(key, str) and re.fullmatch(r"[A-Z0-9_]+", key) else ""
+        detail = f": {safe_key}" if safe_key else ""
         raise AdapterError(
-            f"Could not open the SAP RFC connection ({type(exc).__name__})."
+            f"Could not open the SAP RFC connection ({type(exc).__name__}{detail})."
         ) from exc
 
 
@@ -177,7 +181,7 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
     if isinstance(value, Decimal):
-        return str(value)
+        return format(value, "f")
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, date):
@@ -281,13 +285,12 @@ class SapRfcAdapter(BaseAdapter):
             for parameter in parameters
             if parameter.get("direction") in _INPUT_DIRECTIONS
         }
-        converted = {
-            name: _convert_input(value, metadata_by_name[name])
-            for name, value in arguments.items()
-        }
-
         connection: SapConnection | None = None
         try:
+            converted = {
+                name: _convert_input(value, metadata_by_name[name])
+                for name, value in arguments.items()
+            }
             connection = self._connection_factory(self.settings)
             result = connection.call(
                 function.name,

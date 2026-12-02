@@ -284,9 +284,10 @@ preserves precision and leading zeroes.
 
 SAP namespace slashes are changed to underscores for the MCP tool name, so
 `/ABC/GET_X` becomes `sap__ABC_GET_X`. Config loading fails if two function
-names map to the same tool name. `RFC_READ_TABLE`,
-`BAPI_TRANSACTION_COMMIT`, and `BAPI_TRANSACTION_ROLLBACK` cannot be
-configured as tools.
+names map to the same tool name. A defense-in-depth blocklist also rejects
+known arbitrary-code, OS-command, generic-table-read, and transaction-helper
+functions. The explicit allowlist still needs human review; the blocklist is
+only a backstop. See the [security model](security.md#sap-rfc--bapi-adapter).
 
 Discovery uses one short-lived connection for its sequential metadata lookups;
 each tool call opens a separate connection and closes it afterward.

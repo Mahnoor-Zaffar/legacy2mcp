@@ -375,6 +375,24 @@ def sap_tool_suffix(function_name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", function_name)
 
 
+# Defense in depth for functions that remain dangerous regardless of a
+# configured `write` label. The explicit allowlist is still the primary control.
+_SAP_BLOCKED_FUNCTIONS = frozenset(
+    {
+        "/BODS/RFC_READ_TABLE",
+        "BAPI_TRANSACTION_COMMIT",
+        "BAPI_TRANSACTION_ROLLBACK",
+        "BBP_RFC_READ_TABLE",
+        "RFC_ABAP_INSTALL_AND_RUN",
+        "RFC_GET_TABLE_ENTRIES",
+        "RFC_READ_TABLE",
+        "SXPG_CALL_SYSTEM",
+        "SXPG_COMMAND_EXECUTE",
+        "TABLE_ENTRIES_GET_VIA_RFC",
+    }
+)
+
+
 class SapFunctionSettings(BaseModel):
     """One explicitly allowlisted RFC-enabled function module or BAPI."""
 
@@ -405,14 +423,9 @@ class SapAdapterSettings(BaseModel):
 
     @model_validator(mode="after")
     def _safe_distinct_functions(self) -> SapAdapterSettings:
-        blocked = {
-            "RFC_READ_TABLE",
-            "BAPI_TRANSACTION_COMMIT",
-            "BAPI_TRANSACTION_ROLLBACK",
-        }
         seen: dict[str, str] = {}
         for function in self.functions:
-            if function.name in blocked:
+            if function.name in _SAP_BLOCKED_FUNCTIONS:
                 raise ValueError(f"functions: '{function.name}' cannot be exposed as an MCP tool.")
             suffix = sap_tool_suffix(function.name)
             if suffix in seen:

@@ -104,12 +104,19 @@ options beyond what an `amqps://` URL gives pika by default.
 
 1. **Only explicitly named function modules are reachable.** Every tool is
    bound to one `functions[].name` entry. There is no generic tool that takes
-   an RFC name. `RFC_READ_TABLE` is refused even when configured, and the
-   transaction helpers are never exposed as tools.
+   an RFC name. A defense-in-depth blocklist refuses known arbitrary-code,
+   OS-command, generic-table-read, and transaction-helper functions even when
+   configured. That list is only a backstop: you still have to review every
+   function in the allowlist and confirm that it is safe for agent use.
 2. **The first release is read only.** Every function must declare `write`
    explicitly. A `write: true` entry is accepted but never exposed, even if
    `allow_write_operations: true`. Commit and rollback support is deferred
-   until it can be tested against a live SAP system.
+   until it can be tested against a live SAP system. The adapter never calls
+   `BAPI_TRANSACTION_COMMIT`, so uncommitted changes from a mislabeled BAPI
+   are discarded when its per-call connection closes. A custom function
+   module that runs `COMMIT WORK` internally can still persist changes, so
+   `write: false` remains a promise made by the config author, not something
+   the adapter can verify.
 3. **Schemas come from SAP metadata.** Import, changing, export, structure,
    and table metadata is turned into closed JSON schemas. Namespaced SAP
    names are made MCP safe, and config is rejected when two names would
