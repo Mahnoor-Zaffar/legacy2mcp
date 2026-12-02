@@ -120,9 +120,11 @@ security boundary easier to review.
 
 ## Add a small read only allowlist
 
-Replace the empty adapter with only the FHIR reads you need. This tested
+Replace the empty adapter with only the FHIR reads you need. This
 example exposes the server metadata and a deliberately narrow patient search
-that returns only a count:
+that returns only a count. The live verification recorded above used the
+equivalent `_format=json` query parameter; the configuration below uses the
+adapter's `accept` setting instead:
 
 ```yaml
 server:
@@ -133,6 +135,7 @@ adapters:
     type: rest
     config:
       base_url: https://hapi.fhir.org/baseR4
+      accept: application/fhir+json
       allow_write_operations: false
       timeout_seconds: 30
       endpoints:
@@ -141,12 +144,6 @@ adapters:
           path: /metadata
           description: Read the FHIR server CapabilityStatement.
           write: false
-          params:
-            - name: _format
-              location: query
-              type: string
-              required: true
-              enum: [json]
 
         - name: search_patients
           method: GET
@@ -163,11 +160,6 @@ adapters:
               type: string
               required: true
               enum: [count]
-            - name: _format
-              location: query
-              type: string
-              required: true
-              enum: [json]
 
 security:
   audit:
@@ -175,8 +167,9 @@ security:
     path: ./legacy2mcp-audit.log
 ```
 
-`_format=json` is explicit because the REST adapter does not currently set a
-FHIR `Accept` header. The narrow `_summary=count` search proves the connection
+The reviewed `accept` value sends `Accept: application/fhir+json` on both
+requests, without requiring the model to pass a format argument. The narrow
+`_summary=count` search checks the connection
 without returning patient resources. The live test used the synthetic family
 name `Chalmers`; HAPI returned a FHIR `searchset` Bundle.
 
@@ -196,6 +189,7 @@ adapters:
     type: rest
     config:
       base_url: https://fhir.example.com/r4
+      accept: application/fhir+json
       auth:
         type: bearer
         token_env: FHIR_BEARER_TOKEN

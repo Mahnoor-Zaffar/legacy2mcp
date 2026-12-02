@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Configured REST media type** (#176): optional adapter-level `accept`
+  sends a reviewed `Accept` header without exposing headers as tool arguments.
+  Rejects empty or malformed values and CR/LF; existing defaults and basic
+  or bearer authentication are unchanged. The FHIR guide uses it instead of
+  requiring `_format=json` in each tool call.
+
 - **Queue adapter for RabbitMQ** (#9, #147): a new `type: queue` adapter.
   Each queue listed in config gets a read-only `peek_<queue>` tool, which
   returns up to N waiting messages and puts every one back, and a

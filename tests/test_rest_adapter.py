@@ -172,3 +172,72 @@ async def test_bearer_auth_header_sent():
     # path without needing an auth-aware mock route.
     result = await adapter.invoke("rest_get_order", {"order_id": 1})
     assert result["id"] == 1
+
+
+@pytest.mark.parametrize("accept", ["application/fhir+json", "text/plain; charset=utf-8"])
+@pytest.mark.parametrize("auth_type", ["none", "bearer", "basic"])
+async def test_configured_accept_reaches_backend_without_changing_auth(monkeypatch, accept, auth_type):
+    monkeypatch.setenv("REST_HEADER_TOKEN", "test-token")
+    monkeypatch.setenv("REST_HEADER_PASSWORD", "test-password")
+    auth = {"type": auth_type}
+    expected_auth = None
+    if auth_type == "bearer":
+        auth["token_env"] = "REST_HEADER_TOKEN"
+        expected_auth = "Bearer test-token"
+    elif auth_type == "basic":
+        import base64
+
+        auth.update(username="test-user", password_env="REST_HEADER_PASSWORD")
+        expected_auth = "Basic " + base64.b64encode(b"test-user:test-password").decode("ascii")
+    adapter = RestAdapter("rest", RestAdapterSettings.model_validate({
+        "base_url": BASE_URL, "accept": accept, "auth": auth,
+        "endpoints": [{"name": "headers", "path": "/request-headers"}],
+    }))
+    [tool] = adapter.discover_tools()
+    assert tool.input_schema["properties"] == {}
+    assert await adapter.invoke(tool.name, {}) == {"accept": accept, "authorization": expected_auth}
+
+
+@pytest.mark.parametrize("accept", [None, "application/fhir+json"])
+async def test_rest_accept_default_is_unchanged(accept):
+    config = {"base_url": BASE_URL, "endpoints": [{"name": "headers", "path": "/request-headers"}]}
+    if accept is not None:
+        config["accept"] = accept
+    adapter = RestAdapter("rest", RestAdapterSettings.model_validate(config))
+    [tool] = adapter.discover_tools()
+    result = await adapter.invoke(tool.name, {})
+    assert result["accept"] == (accept if accept is not None else "*/*")
+
+
+@pytest.mark.parametrize("accept", [
+    "", " ", "json", "application/", "/json", "application/json,text/plain",
+    "application/json\r\nX-Injected: yes", "application/json\n", "application/json\r",
+    "text/plain; charset=utf-8\r\nAuthorization: leaked", "text/pläin", "text/plain; charset=",
+])
+def test_invalid_rest_accept_is_rejected_during_configuration(accept):
+    from pydantic import ValidationError as ConfigValidationError
+
+    with pytest.raises(ConfigValidationError, match="accept"):
+        RestAdapterSettings.model_validate({"base_url": BASE_URL, "accept": accept})
+
+
+@pytest.mark.parametrize("arguments", [{"headers": {"Accept": "text/html"}}, {"accept": "text/html"}, {"Accept": None}])
+async def test_tool_call_cannot_override_configured_accept(arguments):
+    from legacy2mcp.config import Legacy2McpConfig
+    from legacy2mcp.server import Legacy2McpApp
+
+    app = Legacy2McpApp(Legacy2McpConfig.model_validate({
+        "server": {"name": "test-accept"},
+        "adapters": [{"id": "rest", "type": "rest", "config": {
+            "base_url": BASE_URL, "accept": "application/fhir+json",
+            "endpoints": [{"name": "headers", "path": "/request-headers"}],
+        }}],
+        "security": {"audit": {"enabled": False}},
+    }))
+    try:
+        with pytest.raises(ValueError, match="Additional properties"):
+            await app._dispatch("rest_headers", arguments)
+        [result] = await app._dispatch("rest_headers", {})
+        assert json.loads(result.text)["accept"] == "application/fhir+json"
+    finally:
+        app.close()

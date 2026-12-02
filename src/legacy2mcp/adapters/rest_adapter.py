@@ -137,9 +137,12 @@ class RestAdapter(BaseAdapter):
         return None
 
     def _headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {}
         if isinstance(self.settings.auth, BearerAuthConfig):
-            return {"Authorization": f"Bearer {self.settings.auth.resolve_token()}"}
-        return {}
+            headers["Authorization"] = f"Bearer {self.settings.auth.resolve_token()}"
+        if self.settings.accept is not None:
+            headers["Accept"] = self.settings.accept
+        return headers
 
     async def invoke(self, tool_name: str, arguments: dict[str, Any]) -> Any:
         if tool_name not in self._tool_index:

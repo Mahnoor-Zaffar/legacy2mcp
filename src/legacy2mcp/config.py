@@ -266,9 +266,20 @@ class RestEndpointSettings(BaseModel):
 class RestAdapterSettings(BaseModel):
     base_url: str
     auth: RestAuthConfig = Field(default_factory=NoAuthConfig)
+    accept: str | None = None
     allow_write_operations: bool = False
     timeout_seconds: float = 15.0
     endpoints: list[RestEndpointSettings] = Field(default_factory=list)
+
+    @field_validator("accept")
+    @classmethod
+    def validate_accept(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(
+            r"[A-Za-z0-9_.+-]+/[A-Za-z0-9_.+-]+(?:[ \t]*;[ \t]*[A-Za-z0-9_.+-]+=[A-Za-z0-9_.+-]+)*",
+            value,
+        ):
+            raise ValueError("accept must be one media type with optional unquoted parameters and no CR/LF")
+        return value
 
 
 class QueueFieldSettings(BaseModel):

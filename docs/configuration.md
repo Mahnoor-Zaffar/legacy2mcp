@@ -276,6 +276,7 @@ without the adapter prefix:
 |---|---|---|
 | `adapters[].config.base_url` | — | base URL the configured endpoints are relative to |
 | `adapters[].config.auth` | `{type: none}` | `none`, `{type: basic, username, password_env}`, or `{type: bearer, token_env}` |
+| `adapters[].config.accept` | unset | one reviewed `Accept` media type, such as `application/fhir+json` or `application/json; charset=utf-8`; optional parameters use unquoted ASCII values; empty values, CR/LF and media-type lists are rejected |
 | `adapters[].config.allow_write_operations` | `false` | expose endpoints marked `write: true` |
 | `adapters[].config.timeout_seconds` | `15` | per-call HTTP timeout |
 | `adapters[].config.endpoints[].name` / `.method` / `.path` / `.description` | — | one allowlisted endpoint; `path` uses `{param}` placeholders for path params |
@@ -283,6 +284,11 @@ without the adapter prefix:
 | `adapters[].config.endpoints[].params[].enum` | unset | a closed set of allowed values, enforced by schema validation — not just descriptive |
 | `adapters[].config.endpoints[].write` | `false` | gates this endpoint behind `allow_write_operations` |
 | `adapters[].config.endpoints[].confidence` / `.error_codes` / `.needs_review` | unset / `[]` / `false` | only ever populated by `legacy2mcp discover` + `init --from-contract` — how much to trust the finding, known error responses, and whether a human should look at it |
+
+`accept` applies to all endpoints in that REST adapter. It is configuration,
+not a tool argument: callers cannot supply request headers. Without it, the
+HTTP client's default `Accept` header is unchanged. Authentication continues
+to use `auth` and environment variables, independently of this media type.
 
 **Queue adapter config:**
 

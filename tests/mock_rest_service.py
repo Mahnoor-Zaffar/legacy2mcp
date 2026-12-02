@@ -52,4 +52,8 @@ def create_app() -> Flask:
     def health():
         return jsonify({"ok": True})
 
+    @app.get("/request-headers")
+    def request_headers():
+        return jsonify({"accept": request.headers.get("Accept"), "authorization": request.headers.get("Authorization")})
+
     return app
