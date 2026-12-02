@@ -80,6 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   characters (`/u/s/e/r/s///:/i/d`), and a path segment saved as a
   `{"type", "value"}` object stopped the whole import with a `TypeError`.
   Both now give `/users/{id}` with an `id` path param.
+- **`discover --postman-file` keeps query keys saved without a value**: in
+  a string URL, `?q=` and `?debug` were dropped, while the same keys in
+  `url.query` with an empty value were kept. Postman sends them in both
+  cases, so both now give a `string` query param.
 
 ## [0.8.0] - 2026-11-30
 

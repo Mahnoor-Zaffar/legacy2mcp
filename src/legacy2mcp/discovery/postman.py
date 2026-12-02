@@ -104,7 +104,8 @@ def _request_url(request: dict) -> tuple[str, list[str], list[dict]]:
             parsed = urlsplit("//" + url)
         segments = [s for s in parsed.path.split("/") if s]
         path, path_vars = _template_path(segments)
-        query = [{"key": k, "value": v} for k, v in parse_qsl(parsed.query)]
+        # `?q=` and `?debug` still send the key, as an empty url.query value does.
+        query = [{"key": k, "value": v} for k, v in parse_qsl(parsed.query, keep_blank_values=True)]
         return path, path_vars, query
 
     if isinstance(url, dict):
