@@ -39,6 +39,17 @@ def _infer_scalar_type(value: str) -> str:
     return "string"
 
 
+def _common_type(types: set[str]) -> str:
+    """One type for a query key saved with several values: integers and
+    decimals together are a number, anything else mixed (or no value at
+    all) is a string."""
+    if len(types) == 1:
+        return next(iter(types))
+    if types == {"integer", "number"}:
+        return "number"
+    return "string"
+
+
 def _json_value_type(value: object) -> str:
     if isinstance(value, bool):
         return "boolean"
@@ -160,16 +171,22 @@ def _operation_from_item(item: dict, folder_path: list[str]) -> ContractOperatio
     fields: list[ContractField] = []
     for var_name in path_var_names:
         fields.append(ContractField(name=var_name, location="path", type="string", required=True, confidence="high"))
+    # A key saved more than once (`?tag=a&tag=b`) is still one param.
+    query_types: dict[str, set[str]] = {}
     for q in query_params:
         key = q.get("key")
         if not key:
             continue
         value = str(q.get("value") or "")
+        types = query_types.setdefault(key, set())
+        if value:
+            types.add(_infer_scalar_type(value))
+    for key, types in query_types.items():
         fields.append(
             ContractField(
                 name=key,
                 location="query",
-                type=_infer_scalar_type(value) if value else "string",
+                type=_common_type(types),
                 required=False,
                 confidence="medium",
             )

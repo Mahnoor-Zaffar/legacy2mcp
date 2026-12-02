@@ -56,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   param's `integer`/`number`/`boolean` type. Values that are not exactly
   of that type, such as `1_000` or a non-finite `nan`/`inf`, stay strings,
   so `tools/list` remains valid JSON.
+- **`discover --postman-file` reads a repeated query key as one param**: a
+  key saved more than once (`?tag=a&tag=b`, or twice in `url.query`) gave
+  one contract field per occurrence, so `init --from-contract` wrote the
+  same param twice, possibly with two types (`limit` as both `integer` and
+  `string`). It is now one field, typed from all its values the way
+  `discover --har-file` does it.
 - **`discover --har-file` types a field from every sample**: a query
   param's type came from one arbitrary observed value, so `q=10` and
   `q=shoes` could come out as `integer` on some runs, and a body field
