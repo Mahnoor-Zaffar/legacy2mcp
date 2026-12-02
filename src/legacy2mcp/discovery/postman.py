@@ -147,6 +147,9 @@ def _body_fields(request: dict) -> list[ContractField]:
 
 def _operation_from_item(item: dict, folder_path: list[str]) -> ContractOperation | None:
     request = item.get("request")
+    if isinstance(request, str):
+        # The v2.1 schema allows a request saved as just its URL, sent as a GET.
+        request = {"method": "GET", "url": request}
     if not isinstance(request, dict):
         return None
 

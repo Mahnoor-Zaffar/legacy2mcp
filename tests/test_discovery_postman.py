@@ -50,6 +50,13 @@ def test_walks_folders_and_builds_operations(tmp_path):
     assert names == {"Orders_Get_Order", "Orders_Create_Order"}
 
 
+def test_request_given_as_a_url_string_is_a_get(tmp_path):
+    items = [{"name": "List Users", "request": "https://api.example.com/users?limit=10"}]
+    ops = contract_from_postman(_write_items(tmp_path, items)).operations
+    assert [(op.name, op.method, op.path, op.side_effect) for op in ops] == [("List_Users", "GET", "/users", "read")]
+    assert [(f.name, f.location, f.type) for f in ops[0].fields] == [("limit", "query", "integer")]
+
+
 def test_path_templating_and_query_param(tmp_path):
     contract = contract_from_postman(_write_collection(tmp_path))
     get_order = next(op for op in contract.operations if op.name == "Orders_Get_Order")
