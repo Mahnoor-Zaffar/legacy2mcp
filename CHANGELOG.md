@@ -48,6 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`analyze` applies FastAPI `include_router(..., prefix=...)`**: a route on
+  a router included with a literal prefix now gets it, also through nested
+  routers and when the router lives in another module. Before, every route
+  of a router included as `app.include_router(items.router, prefix="/items")`
+  lost the prefix, so many came out as `GET /`. Only routes on that router
+  get the prefix, even when one module defines several. Flow ids for those
+  routes change; re-export selections after re-running `analyze`.
+
 - **`discover --postman-file` reads string URLs without a scheme**: a
   request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
   kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so

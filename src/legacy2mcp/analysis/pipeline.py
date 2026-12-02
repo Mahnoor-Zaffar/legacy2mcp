@@ -136,33 +136,49 @@ def _version() -> str:
 
 
 def _apply_mounts(entry_points: list[EntryPoint], mounts: list[Mount], modules: list[Module]) -> list[EntryPoint]:
-    """Prefix routes declared in a mounted route table (Django include())."""
+    """Prefix routes declared in a mounted route table (Django include(), Express
+    app.use(), FastAPI include_router())."""
     if not mounts:
         return entry_points
     resolver = Resolver(modules)
     path_of = {name: m.path for name, m in resolver.by_name.items()}
-    # file -> list of (prefix, parent file)
-    parents: dict[str, list[tuple[str, str]]] = {}
+    # (file, router) -> list of (prefix, parent file, router there); router is None
+    # for Django and Express, where the whole file is mounted
+    parents: dict[tuple[str, str | None], list[tuple[str, str, str | None]]] = {}
     for mount in mounts:
         target_file = path_of.get(mount.target, mount.target)
-        parents.setdefault(target_file, []).append((mount.prefix, mount.file))
+        if mount.framework == "fastapi" and mount.target not in path_of:
+            # `invoices.router` names a router inside the module `invoices`
+            target_file = path_of.get(mount.target.rpartition(".")[0], target_file)
+        parents.setdefault((target_file, mount.router), []).append((mount.prefix, mount.file, mount.via))
 
-    def prefixes_for(file: str, seen: frozenset[str] = frozenset()) -> list[str]:
-        if file not in parents or file in seen:
+    def prefixes_for(key: tuple[str, str | None], seen: frozenset = frozenset()) -> list[str]:
+        if key not in parents or key in seen:
             return [""]
         out = []
-        for prefix, parent in parents[file]:
-            for upper in prefixes_for(parent, seen | {file}):
-                out.append(join_route(upper, prefix) if upper else prefix)
+        for prefix, parent, via in parents[key]:
+            for upper in prefixes_for((parent, via), seen | {key}):
+                out.append(join_route(upper, prefix) if upper and prefix else upper or prefix)
         return out
+
+    def router_of(ep: EntryPoint) -> str | None:
+        """The router a FastAPI route was declared on: `user_router` for `@user_router.get(...)`."""
+        found = resolver.functions.get(ep.handler)
+        for name in found[1].decorators if found else []:
+            head, _, verb = name.rpartition(".")
+            router = head.rpartition(".")[2]
+            if verb in _ROUTE_DECORATORS and (ep.file, router) in parents:  # skips e.g. @cache.get("key")
+                return router
+        return None
 
     result: list[EntryPoint] = []
     for ep in entry_points:
-        if ep.kind != "http_route" or ep.file not in parents or ep.path is None:
+        key = (ep.file, router_of(ep) if ep.framework == "fastapi" else None)
+        if ep.kind != "http_route" or key not in parents or ep.path is None:
             result.append(ep)
             continue
-        for prefix in prefixes_for(ep.file):
-            path = join_route(prefix, ep.path)
+        for prefix in prefixes_for(key):
+            path = join_route(prefix, ep.path) if prefix else ep.path
             if ep.framework == "express" and len(path) > 1:
                 path = path.rstrip("/")  # Express treats "/api/orders/" and "/api/orders" alike
             result.append(replace(ep, path=path, name=f"{ep.method} {path}"))

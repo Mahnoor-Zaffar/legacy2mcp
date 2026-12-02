@@ -422,6 +422,7 @@ class PythonAnalyzer:
         result.frameworks |= self._frameworks(imports)
 
         prefixes = self._router_prefixes(tree, imports)
+        result.mounts.extend(self._include_router_mounts(tree, source.rel, imports, prefixes))
 
         def add_function(node: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> None:
             visitor = _FunctionVisitor(imports)
@@ -511,6 +512,44 @@ class PythonAnalyzer:
                 if kw.arg in {"url_prefix", "prefix"} and _str_const(kw.value):
                     prefixes[target.id] = _str_const(kw.value) or ""
         return prefixes
+
+    @staticmethod
+    def _include_router_mounts(tree: ast.Module, rel: str, imports: _Imports, own: dict[str, str]) -> list[Mount]:
+        """FastAPI `app.include_router(router, prefix="/v1")` becomes a mount on the
+        module that defines the router, limited to that router's routes. The
+        including router's own prefix comes first."""
+        if not any(t.startswith("fastapi") for t in imports.map.values()):
+            return []
+        routers = set()  # names bound to APIRouter() in this file
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and len(node.targets) == 1:
+                ctor = imports.qualify(dotted(node.value.func) or "").split(".")[-1]
+                if ctor == "APIRouter" and isinstance(node.targets[0], ast.Name):
+                    routers.add(node.targets[0].id)
+
+        def concat(prefix: str, route: str) -> str:
+            return join_route(prefix, route) if prefix and route else prefix or route
+
+        mounts: list[Mount] = []
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "include_router"):
+                continue
+            kwargs = {kw.arg: kw.value for kw in node.keywords}
+            router = node.args[0] if node.args else kwargs.get("router")
+            prefix = _str_const(kwargs["prefix"]) if "prefix" in kwargs else ""
+            name = dotted(router) if router is not None else None
+            if prefix is None or not name or "()" in name or "[]" in name:
+                continue  # a prefix from a variable, or a router we can't name
+            prefix = concat(own.get(dotted(node.func.value) or "", ""), prefix)
+            if name in routers:  # a router in this file: chain through the router it was included on
+                mounts.append(Mount(framework="fastapi", prefix=prefix, target=imports.module_name, file=rel,
+                                    line=node.lineno, router=name, via=dotted(node.func.value)))
+            elif "." in name or name in imports.map:
+                mounts.append(Mount(framework="fastapi", prefix=prefix, target=imports.qualify(name), file=rel,
+                                    line=node.lineno, router=imports.qualify(name).rpartition(".")[2],
+                                    via=dotted(node.func.value)))
+        return mounts
 
     # -- entry points ---------------------------------------------------------
 
