@@ -96,6 +96,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   one from `import sqlite3`. A URL
   read from a variable or the environment, or one for a database without a
   dialect yet, keeps the `postgres` default and its TODO.
+- **MySQL / MariaDB dialect for the database adapter** (#86): `dialect:
+  mysql` exposes a MySQL or MariaDB database through the same table
+  allowlist and named queries, `init --db-dialect mysql` builds a starter
+  config from its tables, and `discover --stored-procs --db-dialect mysql`
+  reads its procedures and functions. The driver is PyMySQL, installed with
+  `pip install "legacy2mcp[db-mysql]"`, and the DSN is a
+  `mysql://user:password@host:3306/database` URL (`ssl_ca`, `ssl_cert`,
+  `ssl_key` and `ssl_verify_identity` in its query string). Unless
+  `allow_write_operations: true`, the session is set `READ ONLY`, so the
+  server refuses a statement that would change anything.
+  A repo scan also recognises MySQL now: a `pymysql`, `MySQLdb` or
+  `mysql.connector` import, or a `mysql://` / `mariadb://` URL in
+  `create_engine()`, sets `dialect: mysql`.
 
 ### Changed
 

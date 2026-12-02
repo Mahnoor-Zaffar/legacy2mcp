@@ -10,8 +10,8 @@ pip install legacy2mcp
 ```
 
 Optional extras: `legacy2mcp[analyze]` for codebase analysis, `legacy2mcp[ai]`
-for AI enrichment, and `legacy2mcp[db-postgres]` / `[db-mssql]` / `[db-oracle]`
-for database drivers (SQLite needs none). legacy2mcp is also published to the
+for AI enrichment, and `legacy2mcp[db-postgres]` / `[db-mssql]` / `[db-oracle]` /
+`[db-mysql]` for database drivers (SQLite needs none). legacy2mcp is also published to the
 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.OWASP/legacy2mcp)
 as `io.github.OWASP/legacy2mcp`.
 
@@ -56,7 +56,7 @@ FHIR servers use a CapabilityStatement rather than OpenAPI by default. See
 the current discovery limitation, and a small read-only endpoint allowlist.
 
 A live database has a flag of its own (no menu entry): `--db-dialect`
-(`postgres`, `mssql`, `oracle` or `sqlite`) with `--db-dsn-env`, the environment
+(`postgres`, `mssql`, `oracle`, `sqlite` or `mysql`) with `--db-dsn-env`, the environment
 variable that holds the DSN -- see
 [A live database](#a-live-database---db-dialect) below.
 
@@ -268,8 +268,8 @@ legacy2mcp init --db-dialect postgres --db-dsn-env LEGACY_DB_DSN --db-schema sal
 ```
 
 `init --db-dialect` reads the schema's base tables and their columns from
-the database's system catalog (`information_schema.tables` on Postgres and
-SQL Server, `user_tables` / `all_tables` on Oracle, `sqlite_master` on
+the database's system catalog (`information_schema.tables` on Postgres,
+SQL Server and MySQL/MariaDB, `user_tables` / `all_tables` on Oracle, `sqlite_master` on
 SQLite) and writes a starter
 `type: db` config: every table `operations: [select]`, with
 `allow_write_operations: false`. No row of any table is selected, and
@@ -279,9 +279,12 @@ nothing is written to the database.
   DSN is read from it once and never written: the config's `dsn_env` is
   that variable's name, and a connection error names the variable, not the
   DSN. For SQLite the DSN is the path to the database file, which is opened
-  read-only.
+  read-only. For MySQL/MariaDB it is a URL,
+  `mysql://user:password@host:3306/database`, and the session is set read
+  only.
 - `--db-schema` picks the schema (Oracle: the owner); the default is
-  `public` on Postgres, `dbo` on SQL Server and your own schema on Oracle.
+  `public` on Postgres, `dbo` on SQL Server, your own schema on Oracle and
+  the DSN's database on MySQL/MariaDB (where a schema is a database).
   Each table in the config gets that `schema`. Leave it out for SQLite: a
   database file has the one schema, `main`.
 - `--db-tables a,b` takes only the tables named (matched without case);

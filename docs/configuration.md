@@ -74,7 +74,7 @@ followed by `Signature`.
 ## Point it at your own database
 
 ```bash
-pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle; sqlite needs no extra
+pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle / db-mysql; sqlite needs no extra
 ```
 
 ```yaml
@@ -83,7 +83,7 @@ adapters:
   - id: orders
     type: db
     config:
-      dialect: postgres             # postgres | mssql | oracle | sqlite
+      dialect: postgres             # postgres | mssql | oracle | sqlite | mysql
       dsn_env: "ORDERS_DB_DSN"      # connection string, read from the environment
       allow_write_operations: false # insert_<table> / write: true queries stay hidden
       tables:
@@ -116,6 +116,19 @@ off SQLite itself refuses any statement that would change it, and a path that do
 is an error rather than a new empty database. SQLite has no stored procedures, so
 `procedures:` doesn't apply to it. The dialect needs SQLite 3.26 or newer, which is what
 `python -c "import sqlite3; print(sqlite3.sqlite_version)"` prints.
+
+`dialect: mysql` covers MySQL and MariaDB, through PyMySQL (`pip install
+"legacy2mcp[db-mysql]"`). The DSN is a URL, `mysql://user:password@host:3306/database`,
+with user, password and database percent-encoded where needed. Its query string takes
+`ssl_ca`, `ssl_cert` and `ssl_key` (file paths) and `ssl_verify_identity=true`; with
+`ssl_ca` the server's certificate must chain to that CA, and `ssl_verify_identity` checks
+its host name as well. Any other option is an error. A table's `schema` is a database
+name, and defaults to the DSN's database. Unless `allow_write_operations: true`, the
+session is set `READ ONLY` when it opens, so the server itself refuses any statement that
+would change data or schema. `discover --stored-procs` reads MySQL's procedures and
+functions, but `procedures:` is Postgres-only so far. `information_schema.ROUTINES` only
+lists the routines the user may run, so a user granted `SELECT` alone finds none: grant it
+`EXECUTE` on the database (or the global `SHOW_ROUTINE` on MySQL 8.0.20 and later) for discovery.
 
 Each entry under `procedures:` becomes a `proc_<name>` tool for that stored procedure or
 function. Only the name is configured: its parameters, their `IN`/`OUT`/`INOUT` modes and
@@ -411,8 +424,8 @@ against a live SAP system. Start from
 
 | Key | Default | Meaning |
 |---|---|---|
-| `adapters[].config.dialect` | — | `postgres`, `mssql`, `oracle`, or `sqlite` |
-| `adapters[].config.dsn_env` | — | env var holding the connection string/DSN (for `sqlite`, the path to the database file) |
+| `adapters[].config.dialect` | — | `postgres`, `mssql`, `oracle`, `sqlite`, or `mysql` (MySQL and MariaDB) |
+| `adapters[].config.dsn_env` | — | env var holding the connection string/DSN (for `sqlite`, the path to the database file; for `mysql`, a `mysql://` URL) |
 | `adapters[].config.allow_write_operations` | `false` | expose `insert_<table>` and `write: true` queries |
 | `adapters[].config.timeout_seconds` | `15` | connection timeout |
 | `adapters[].config.tables[].name` / `.schema` | — | table (and optional schema/owner) to allowlist |
