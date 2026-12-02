@@ -1,0 +1,69 @@
+# ---------------------------------------------------------------------------
+# Production-shaped template: exposing a GraphQL API to an AI agent as an
+# MCP server.
+#
+# Each operation below stores its whole GraphQL document. The LLM never
+# sends query text -- each operation becomes one tool, <id>_<name>, whose
+# arguments are that document's variables.
+#
+#     pip install "legacy2mcp[graphql]"
+#     export BILLING_API_TOKEN='...'
+#     legacy2mcp inspect --config config.yaml   # dry-run: list the tools
+#     legacy2mcp run     --config config.yaml   # start the MCP server
+# ---------------------------------------------------------------------------
+
+server:
+  name: legacy-mcp
+  transport: stdio
+
+adapters:
+  - id: billing
+    type: graphql
+    enabled: true
+    config:
+      url: "https://billing.internal/graphql"
+
+      # Same auth block as the REST adapter. Only the environment variable's
+      # name goes here -- never the token itself.
+      auth:
+        type: bearer
+        token_env: BILLING_API_TOKEN
+
+      # Mutations are writes. Keep this false until you've reviewed which
+      # mutations an agent should be able to run.
+      allow_write_operations: false
+
+      timeout_seconds: 15
+
+      # Custom scalars your variables use, and the JSON type the server
+      # accepts them as. Input objects and enums aren't supported yet.
+      scalars:
+        DateTime: string
+
+      operations:
+        - name: get_invoice
+          description: "Fetch one invoice by id."
+          query: |
+            query GetInvoice($id: ID!) {
+              invoice(id: $id) { id total status }
+            }
+
+        - name: list_invoices
+          description: "List invoices, optionally by status, issued since a date."
+          query: |
+            query ListInvoices($status: String, $since: DateTime, $limit: Int = 20) {
+              invoices(status: $status, since: $since, limit: $limit) { id total status }
+            }
+
+        # A mutation: only exposed when allow_write_operations is true.
+        - name: cancel_invoice
+          description: "Cancel an open invoice."
+          query: |
+            mutation CancelInvoice($id: ID!) {
+              cancelInvoice(id: $id) { id status }
+            }
+
+security:
+  audit:
+    enabled: true
+    path: ./legacy2mcp-audit.log
