@@ -325,3 +325,18 @@ def test_fastapi_include_router_skips_other_decorators(tmp_path):
         """,
     })
     assert "POST /p/b" in [ep.name for ep in run_analysis(tmp_path).entry_points]
+
+
+def test_argparse_params_survive_handler_resolution(tmp_path):
+    (tmp_path / "cli.py").write_text(textwrap.dedent("""
+        import argparse
+        from commands import export
+
+        sub = argparse.ArgumentParser().add_subparsers()
+        p = sub.add_parser("export")
+        p.add_argument("path")
+        p.set_defaults(func=export)
+    """))
+    (tmp_path / "commands.py").write_text("def export(args): ...\n")
+    (ep,) = run_analysis(tmp_path).entry_points
+    assert (ep.handler, [p.name for p in ep.params]) == ("commands.py::export", ["path"])

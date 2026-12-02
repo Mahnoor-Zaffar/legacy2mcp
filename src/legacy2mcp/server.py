@@ -27,6 +27,7 @@ from legacy2mcp.adapters.base import AdapterError, BaseAdapter, ToolDefinition
 from legacy2mcp.adapters.db_adapter import DbAdapter
 from legacy2mcp.adapters.queue_adapter import QueueAdapter
 from legacy2mcp.adapters.rest_adapter import RestAdapter
+from legacy2mcp.adapters.sap_rfc_adapter import SapRfcAdapter
 from legacy2mcp.adapters.soap_adapter import SoapAdapter
 from legacy2mcp.capabilities import build_describe_capabilities_entry
 from legacy2mcp.config import AdapterConfig, Legacy2McpConfig
@@ -47,6 +48,8 @@ def build_adapter(adapter_config: AdapterConfig) -> BaseAdapter:
         return RestAdapter(adapter_config.id, adapter_config.rest_settings())
     if adapter_config.type == "queue":
         return QueueAdapter(adapter_config.id, adapter_config.queue_settings())
+    if adapter_config.type == "sap_rfc":
+        return SapRfcAdapter(adapter_config.id, adapter_config.sap_rfc_settings())
     raise ValueError(f"Unknown adapter type: '{adapter_config.type}'")
 
 

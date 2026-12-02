@@ -206,8 +206,9 @@ def _resolve_handlers(entry_points: list[EntryPoint], resolver: Resolver) -> lis
         if key is not None:
             _, func = resolver.functions[key]
             # The function's params include request-derived inputs
-            # (request.args.get(...)) that a decorator alone can't see.
-            ep = replace(ep, handler=key, params=list(func.params))
+            # (request.args.get(...)) that a decorator alone can't see. An argparse
+            # handler only takes `args`; its inputs are the add_argument() calls.
+            ep = replace(ep, handler=key, params=ep.params if ep.framework == "argparse" else list(func.params))
             if ep.kind == "http_route" and not ep.middleware:
                 ep = replace(ep, middleware=[d for d in func.decorators if d.split(".")[-1] not in _ROUTE_DECORATORS])
             if ep.method == "ANY" and func.http_methods:
