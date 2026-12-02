@@ -713,6 +713,12 @@ def _cmd_init(args: argparse.Namespace) -> None:
             except openapi.OpenApiError as exc:
                 print(f"warning: {exc}", file=sys.stderr)
                 routes = []
+            if len(routes) > 200:
+                print(
+                    f"warning: discovered {len(routes)} OpenAPI operations. Review and reduce "
+                    "the generated endpoint list before inspect or run; expose only the tools your workflow needs.",
+                    file=sys.stderr,
+                )
             config, todos = classify.build_config(ScanResult(routes=routes), base_url=value)
 
         elif kind == "webpage":

@@ -40,6 +40,16 @@ Choice [1-4]:
 | **Website** | Crawls same-site pages starting there (`--max-pages`/`--max-depth` bound it, default 25/2) the same way `legacy2mcp discover --webpage-url` does, then goes straight to a config instead of stopping at a `contract.yaml`. Every operation still lands at `confidence: low` / `needs_review: true` in the generated TODOs -- going through `init` skips a file, not the review. | No |
 | **GitHub repo / local path** | Clones (or reads) the repo and statically scans its Python source (AST only, never executed) for a `zeep.Client(...)` call, a SQLAlchemy/Flask-SQLAlchemy model, or Flask/FastAPI routes -- picking `soap`/`db`/`rest` accordingly. | Optional |
 
+REST discovery probes `/openapi.json`, `/swagger.json`, `/v1/openapi.json`,
+`/api/openapi.json`, `/api-docs`, then `/v3/api-docs` under the supplied base
+URL. JSON and YAML use the same parser; invalid documents are skipped.
+Redirects are not followed. Each download stops above 25 MiB of received,
+decompressed data, with a warning instead of an unbounded parse. For larger
+documents, download and review a reduced local spec with `discover --openapi-file`.
+`init` also warns above 200 discovered operations: review and reduce the
+generated endpoint list before `inspect` or `run`, rather than exposing
+thousands of tools to a client.
+
 FHIR servers use a CapabilityStatement rather than OpenAPI by default. See
 [Connect a FHIR server](connecting/fhir.md) for a tested HAPI FHIR R4 example,
 the current discovery limitation, and a small read-only endpoint allowlist.
