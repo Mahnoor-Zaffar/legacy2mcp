@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+from legacy2mcp.discovery.classify import build_config
 from legacy2mcp.discovery.scan import scan_repo
 
 FLASK_APP = '''
@@ -126,6 +129,34 @@ def test_scan_sqlalchemy_model(tmp_path):
     table = result.db.tables[0]
     assert table.table == "orders"
     assert set(table.columns) == {"id", "status", "customer_email"}
+
+
+def test_scan_takes_the_sqlite_dialect_from_a_sqlite3_import(tmp_path):
+    (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL.replace("import psycopg2", "import sqlite3"))
+    result = scan_repo(tmp_path)
+
+    assert result.db.dialect == "sqlite"
+    assert result.db.needs_review is False
+    config, todos = build_config(result)
+    assert config["adapters"][0]["config"]["dialect"] == "sqlite"
+    assert not any("defaulted to 'postgres'" in todo for todo in todos)
+
+
+@pytest.mark.parametrize("imports", ["import sqlite3\nimport psycopg2", "import psycopg2\nimport sqlite3"])
+def test_scan_keeps_a_server_driver_over_sqlite3_in_the_same_file(tmp_path, imports):
+    (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL.replace("import psycopg2", imports))
+
+    assert scan_repo(tmp_path).db.dialect == "postgres"
+
+
+@pytest.mark.parametrize("cache_file", ["a_cache.py", "z_cache.py"])
+def test_scan_keeps_a_server_driver_over_sqlite3_in_another_file(tmp_path, cache_file):
+    # sqlite3 is in the standard library: a cache or a test importing it
+    # doesn't make it the database the models live in, whichever file is read first
+    (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL)
+    (tmp_path / cache_file).write_text("import sqlite3\n")
+
+    assert scan_repo(tmp_path).db.dialect == "postgres"
 
 
 def test_scan_soap_client(tmp_path):

@@ -29,7 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   is the standard library's `sqlite3`, so there is no extra to install. The
   file is opened read-only unless `allow_write_operations: true`: with
   writes off SQLite itself refuses a statement that would change it, and a
-  path that doesn't exist is an error instead of a new empty database.
+  path that doesn't exist is an error instead of a new empty database. A
+  repo scan (`init --local-path` / `--github-url`) that finds ORM models
+  and `import sqlite3` now writes `dialect: sqlite` instead of defaulting
+  to `postgres`; a server driver imported anywhere in the repo still wins.
 
 ### Fixed
 

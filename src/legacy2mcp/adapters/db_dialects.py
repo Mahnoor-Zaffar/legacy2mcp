@@ -517,7 +517,10 @@ class SqliteDialect(DbDialect):
         mode = "rw" if self.allow_writes else "ro"
         uri = f"{Path(dsn).resolve().as_uri()}?mode={mode}"
         # For sqlite3 the timeout is how long to wait on a file another
-        # process has locked.
+        # process has locked. The connection only works on the thread that
+        # opened it, which is fine while DbAdapter calls the dialect on the
+        # event-loop thread; moving those calls to asyncio.to_thread would
+        # need check_same_thread=False here.
         return sqlite3.connect(uri, uri=True, timeout=timeout_seconds)
 
     def list_tables(self, conn: Any, db_schema: str | None) -> list[str]:

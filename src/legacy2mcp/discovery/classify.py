@@ -91,7 +91,7 @@ def _db_config(db: DbFinding) -> tuple[dict, list[str]]:
         dialect = "postgres"
         todos.append(
             "Set adapters[0].config.dialect -- an ORM model was found but no "
-            "postgres/mssql/oracle driver import, so the dialect defaulted to 'postgres'."
+            "postgres/mssql/oracle/sqlite driver import, so the dialect defaulted to 'postgres'."
         )
 
     dsn_env = db.dsn_env or "LEGACY_DB_DSN"

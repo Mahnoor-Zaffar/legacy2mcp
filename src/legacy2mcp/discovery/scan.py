@@ -38,6 +38,7 @@ _DB_DRIVER_DIALECT = {
     "pyodbc": "mssql",
     "oracledb": "oracle",
     "cx_Oracle": "oracle",
+    "sqlite3": "sqlite",
 }
 
 
@@ -299,6 +300,16 @@ def _scan_soap(tree: ast.Module, file_label: str) -> SoapFinding | None:
     return None
 
 
+def _prefer_dialect(current: str | None, found: str | None) -> str | None:
+    """The dialect to keep once `found` has been seen: the latest one, except
+    that sqlite never replaces a server driver. sqlite3 is in the standard
+    library and gets imported for a cache or a test in repos whose real
+    database is something else."""
+    if found is None or (found == "sqlite" and current):
+        return current
+    return found
+
+
 def _scan_db(tree: ast.Module, file_label: str) -> tuple[str | None, list[DbTableFinding]]:
     dialect: str | None = None
     for node in ast.walk(tree):
@@ -306,11 +317,11 @@ def _scan_db(tree: ast.Module, file_label: str) -> tuple[str | None, list[DbTabl
             for alias in node.names:
                 root = alias.name.split(".")[0]
                 if root in _DB_DRIVER_DIALECT:
-                    dialect = _DB_DRIVER_DIALECT[root]
+                    dialect = _prefer_dialect(dialect, _DB_DRIVER_DIALECT[root])
         elif isinstance(node, ast.ImportFrom) and node.module:
             root = node.module.split(".")[0]
             if root in _DB_DRIVER_DIALECT:
-                dialect = _DB_DRIVER_DIALECT[root]
+                dialect = _prefer_dialect(dialect, _DB_DRIVER_DIALECT[root])
 
     tables: list[DbTableFinding] = []
     for node in ast.walk(tree):
@@ -359,8 +370,7 @@ def scan_repo(root: Path) -> ScanResult:
             result.soap = _scan_soap(tree, file_label)
 
         dialect, tables = _scan_db(tree, file_label)
-        if dialect:
-            db_dialect = dialect
+        db_dialect = _prefer_dialect(db_dialect, dialect)
         db_tables.extend(tables)
 
     if db_tables:
