@@ -154,7 +154,7 @@ def test_scan_flags_a_sqlite_dialect_taken_from_a_sqlite3_import(tmp_path):
 
     assert result.db.dialect == "sqlite"
     _, todos = build_config(result)
-    sqlite_todos = [todo for todo in todos if "from an `import sqlite3`" in todo]
+    sqlite_todos = [todo for todo in todos if "set to 'sqlite' from" in todo]
     assert len(sqlite_todos) == 1
     assert str(Path("scripts") / "export.py") in sqlite_todos[0]
 
@@ -166,7 +166,7 @@ def test_scan_keeps_a_server_driver_over_sqlite3_in_the_same_file(tmp_path, impo
 
     assert result.db.dialect == "postgres"
     _, todos = build_config(result)
-    assert not any("import sqlite3" in todo for todo in todos)
+    assert not any("set to 'sqlite'" in todo for todo in todos)
 
 
 @pytest.mark.parametrize("cache_file", ["a_cache.py", "z_cache.py"])
@@ -177,6 +177,82 @@ def test_scan_keeps_a_server_driver_over_sqlite3_in_another_file(tmp_path, cache
     (tmp_path / cache_file).write_text("import sqlite3\n")
 
     assert scan_repo(tmp_path).db.dialect == "postgres"
+
+
+MODELS_WITHOUT_DRIVER = SQLALCHEMY_MODEL.replace("import psycopg2\n", "")
+
+
+@pytest.mark.parametrize(
+    "engine_call, dialect",
+    [
+        ('create_engine("postgresql://app@db/orders")', "postgres"),
+        ('create_engine("postgres://app@db/orders")', "postgres"),
+        ('sqlalchemy.create_engine(url="postgresql+psycopg2://app@db/orders")', "postgres"),
+        ('create_async_engine("postgresql+asyncpg://app@db/orders")', "postgres"),
+        ('create_engine("mssql+pyodbc://app@dsn")', "mssql"),
+        ('create_engine("oracle+oracledb://app@db:1521/?service_name=orders")', "oracle"),
+    ],
+)
+def test_scan_takes_the_dialect_from_a_create_engine_url(tmp_path, engine_call, dialect):
+    # SQLAlchemy imports the driver itself, so the app never does
+    (tmp_path / "models.py").write_text(MODELS_WITHOUT_DRIVER)
+    (tmp_path / "db.py").write_text(f"engine = {engine_call}\n")
+    result = scan_repo(tmp_path)
+
+    assert result.db.dialect == dialect
+    assert result.db.needs_review is False
+    _, todos = build_config(result)
+    assert not any("defaulted to 'postgres'" in todo or "set to 'sqlite'" in todo for todo in todos)
+
+
+def test_scan_flags_a_sqlite_dialect_taken_from_a_create_engine_url(tmp_path):
+    # the app's URL comes from the environment; a seed script's sqlite URL is all
+    # the scan can read, so the result is flagged rather than taken as certain
+    (tmp_path / "models.py").write_text(MODELS_WITHOUT_DRIVER + 'engine = create_engine(os.environ["DATABASE_URL"])\n')
+    (tmp_path / "seed_local.py").write_text('engine = create_engine("sqlite:///local.db")\n')
+    result = scan_repo(tmp_path)
+
+    assert result.db.dialect == "sqlite"
+    _, todos = build_config(result)
+    sqlite_todos = [todo for todo in todos if "set to 'sqlite' from" in todo]
+    assert len(sqlite_todos) == 1
+    assert "seed_local.py" in sqlite_todos[0]
+
+
+@pytest.mark.parametrize("engine_file", ["a_db.py", "z_db.py"])
+def test_scan_prefers_a_create_engine_url_over_a_driver_import(tmp_path, engine_file):
+    (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL)
+    (tmp_path / engine_file).write_text('engine = create_engine("mssql+pyodbc://app@dsn")\n')
+
+    assert scan_repo(tmp_path).db.dialect == "mssql"
+
+
+def test_scan_prefers_a_create_engine_url_over_a_sqlite3_import(tmp_path):
+    (tmp_path / "models.py").write_text(MODELS_WITHOUT_DRIVER + 'engine = create_engine("postgresql://app@db/orders")\n')
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "export.py").write_text("import sqlite3\n")
+    result = scan_repo(tmp_path)
+
+    assert result.db.dialect == "postgres"
+    _, todos = build_config(result)
+    assert not any("set to 'sqlite'" in todo for todo in todos)
+
+
+def test_scan_keeps_a_server_driver_over_a_sqlite_url(tmp_path):
+    (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL)
+    (tmp_path / "seed_local.py").write_text('engine = create_engine("sqlite:///local.db")\n')
+
+    assert scan_repo(tmp_path).db.dialect == "postgres"
+
+
+@pytest.mark.parametrize("url", ['os.environ["DATABASE_URL"]', "DATABASE_URL", '"mysql+pymysql://app@db/orders"'])
+def test_scan_defaults_to_postgres_for_an_unresolved_engine_url(tmp_path, url):
+    (tmp_path / "models.py").write_text(MODELS_WITHOUT_DRIVER + f"engine = create_engine({url})\n")
+    result = scan_repo(tmp_path)
+
+    assert result.db.dialect is None
+    _, todos = build_config(result)
+    assert any("defaulted to 'postgres'" in todo for todo in todos)
 
 
 def test_scan_soap_client(tmp_path):

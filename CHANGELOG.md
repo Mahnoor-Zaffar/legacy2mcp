@@ -34,6 +34,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and `import sqlite3` now writes `dialect: sqlite` instead of defaulting
   to `postgres`, with a TODO naming the file the import came from; a server
   driver imported anywhere in the repo still wins.
+- **A repo scan reads the dialect from `create_engine()`**: most SQLAlchemy
+  apps never import their driver, so a scan that found ORM models and only
+  `create_engine("postgresql://...")` or `create_engine("mssql+pyodbc://...")`
+  fell back to `postgres` with a TODO. The scheme of a literal URL passed to
+  `create_engine()` or `create_async_engine()` (positional or `url=`) now
+  sets `postgres`, `mssql`, `oracle` or `sqlite`, and wins over a driver
+  import, except that a `sqlite` URL doesn't replace a server driver, and a
+  `sqlite` dialect from a URL gets the same review TODO naming the file as
+  one from `import sqlite3`. A URL
+  read from a variable or the environment, or one for a database without a
+  dialect yet, keeps the `postgres` default and its TODO.
 
 ### Fixed
 
