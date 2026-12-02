@@ -111,13 +111,17 @@ def _operation_from_group(
         # A request counts once per field, however often the key repeats in
         # it (`?tag=a&tag=b`, or the same name in the query and the body).
         seen: set[str] = set()
-        for key, value in parse_qsl(parsed_url.query):
+        # `?q=` and `?debug` were still sent; keep them so the field counts.
+        for key, value in parse_qsl(parsed_url.query, keep_blank_values=True):
             obs = observations.setdefault(key, {"location": "query", "values": set(), "present": 0, "types": set()})
             if key not in seen:
                 seen.add(key)
                 obs["present"] += 1
-            obs["values"].add(value)
-            obs["types"].add(_infer_scalar_type(value))
+            # Like a null body value, an empty one doesn't say what type the
+            # field holds.
+            if value:
+                obs["values"].add(value)
+                obs["types"].add(_infer_scalar_type(value))
 
         for key, value in _body_fields(entry).items():
             obs = observations.setdefault(key, {"location": "body", "values": set(), "present": 0, "types": set()})
