@@ -78,7 +78,8 @@ For `dialect: sqlite` the DSN is the path to the database file, and there is no 
 install. The file is opened read-only unless `allow_write_operations: true`, so with writes
 off SQLite itself refuses any statement that would change it, and a path that doesn't exist
 is an error rather than a new empty database. SQLite has no stored procedures, so
-`procedures:` doesn't apply to it.
+`procedures:` doesn't apply to it. The dialect needs SQLite 3.26 or newer, which is what
+`python -c "import sqlite3; print(sqlite3.sqlite_version)"` prints.
 
 Each entry under `procedures:` becomes a `proc_<name>` tool for that stored procedure or
 function. Only the name is configured: its parameters, their `IN`/`OUT`/`INOUT` modes and

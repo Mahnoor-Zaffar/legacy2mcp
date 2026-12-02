@@ -38,6 +38,7 @@ _DB_DRIVER_DIALECT = {
     "pyodbc": "mssql",
     "oracledb": "oracle",
     "cx_Oracle": "oracle",
+    "sqlite3": "sqlite",
 }
 
 
@@ -82,6 +83,8 @@ class DbFinding:
     # environment variable that holds its DSN, and the schema that was read.
     dsn_env: str | None = None
     db_schema: str | None = None
+    # Set by a repo scan: the file whose driver import gave the dialect.
+    dialect_file: str | None = None
 
 
 @dataclass
@@ -299,6 +302,16 @@ def _scan_soap(tree: ast.Module, file_label: str) -> SoapFinding | None:
     return None
 
 
+def _prefer_dialect(current: str | None, found: str | None) -> str | None:
+    """The dialect to keep once `found` has been seen: the latest one, except
+    that sqlite never replaces a server driver. sqlite3 is in the standard
+    library and gets imported for a cache or a test in repos whose real
+    database is something else."""
+    if found is None or (found == "sqlite" and current):
+        return current
+    return found
+
+
 def _scan_db(tree: ast.Module, file_label: str) -> tuple[str | None, list[DbTableFinding]]:
     dialect: str | None = None
     for node in ast.walk(tree):
@@ -306,11 +319,11 @@ def _scan_db(tree: ast.Module, file_label: str) -> tuple[str | None, list[DbTabl
             for alias in node.names:
                 root = alias.name.split(".")[0]
                 if root in _DB_DRIVER_DIALECT:
-                    dialect = _DB_DRIVER_DIALECT[root]
+                    dialect = _prefer_dialect(dialect, _DB_DRIVER_DIALECT[root])
         elif isinstance(node, ast.ImportFrom) and node.module:
             root = node.module.split(".")[0]
             if root in _DB_DRIVER_DIALECT:
-                dialect = _DB_DRIVER_DIALECT[root]
+                dialect = _prefer_dialect(dialect, _DB_DRIVER_DIALECT[root])
 
     tables: list[DbTableFinding] = []
     for node in ast.walk(tree):
@@ -346,6 +359,7 @@ def scan_repo(root: Path) -> ScanResult:
     result = ScanResult()
     db_tables: list[DbTableFinding] = []
     db_dialect: str | None = None
+    db_dialect_file: str | None = None
 
     for path in _iter_python_files(root):
         tree = _parse(path)
@@ -359,11 +373,17 @@ def scan_repo(root: Path) -> ScanResult:
             result.soap = _scan_soap(tree, file_label)
 
         dialect, tables = _scan_db(tree, file_label)
-        if dialect:
-            db_dialect = dialect
+        kept = _prefer_dialect(db_dialect, dialect)
+        if kept != db_dialect:
+            db_dialect, db_dialect_file = kept, file_label
         db_tables.extend(tables)
 
     if db_tables:
-        result.db = DbFinding(dialect=db_dialect, tables=db_tables, needs_review=db_dialect is None)
+        result.db = DbFinding(
+            dialect=db_dialect,
+            tables=db_tables,
+            needs_review=db_dialect is None,
+            dialect_file=db_dialect_file,
+        )
 
     return result
