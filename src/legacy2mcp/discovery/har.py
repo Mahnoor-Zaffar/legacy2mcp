@@ -48,6 +48,17 @@ def _infer_scalar_type(value: str) -> str:
     return "string"
 
 
+def _common_type(types: set[str]) -> str:
+    """One type for a field seen with `types` across samples: integers and
+    decimals together are a number, anything else mixed (or nothing but
+    nulls) falls back to string."""
+    if len(types) == 1:
+        return next(iter(types))
+    if types == {"integer", "number"}:
+        return "number"
+    return "string"
+
+
 def _json_value_type(value: object) -> str:
     if isinstance(value, bool):
         return "boolean"
@@ -97,15 +108,25 @@ def _operation_from_group(
     for entry in entries:
         request = entry.get("request", {})
         parsed_url = urlsplit(request.get("url", ""))
+        # A request counts once per field, however often the key repeats in
+        # it (`?tag=a&tag=b`, or the same name in the query and the body).
+        seen: set[str] = set()
         for key, value in parse_qsl(parsed_url.query):
-            obs = observations.setdefault(key, {"location": "query", "values": set(), "present": 0})
-            obs["present"] += 1
+            obs = observations.setdefault(key, {"location": "query", "values": set(), "present": 0, "types": set()})
+            if key not in seen:
+                seen.add(key)
+                obs["present"] += 1
             obs["values"].add(value)
+            obs["types"].add(_infer_scalar_type(value))
 
         for key, value in _body_fields(entry).items():
-            obs = observations.setdefault(key, {"location": "body", "values": set(), "present": 0, "json_type": None})
-            obs["present"] += 1
-            obs["json_type"] = _json_value_type(value)
+            obs = observations.setdefault(key, {"location": "body", "values": set(), "present": 0, "types": set()})
+            if key not in seen:
+                seen.add(key)
+                obs["present"] += 1
+            # A null says the field was empty, not what type it holds.
+            if value is not None:
+                obs["types"].add(_json_value_type(value))
             if isinstance(value, (str, int, float, bool)):
                 obs["values"].add(str(value))
 
@@ -130,8 +151,9 @@ def _operation_from_group(
         for name in path_var_names
     ]
     for name, obs in observations.items():
-        json_type = obs.get("json_type")
-        field_type = json_type if json_type else (_infer_scalar_type(next(iter(obs["values"]))) if obs["values"] else "string")
+        # Every sample counts: a query param seen as "10" and "shoes" is a
+        # string, whichever value happens to come first.
+        field_type = _common_type(obs["types"])
         # A small *observed* set only suggests a real closed set (a status
         # code, say) once there have been enough samples for repetition to
         # mean something -- with 1-2 samples, every field trivially has

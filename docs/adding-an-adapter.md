@@ -1,9 +1,9 @@
 # Adding an adapter for a legacy technology
 
 An **adapter** lets a generated MCP server talk to one kind of backend. legacy2mcp
-ships three: SOAP/WSDL, databases (Postgres, SQL Server, Oracle) and REST. If your
-organisation runs something else (a mainframe transaction, an IBM i program, an
-LDAP directory, files on an SFTP drop, a message queue), an adapter is how it
+ships four: SOAP/WSDL, databases (Postgres, SQL Server, Oracle, SQLite), REST and queues
+(RabbitMQ). If your organisation runs something else (a mainframe transaction, an
+IBM i program, an LDAP directory, files on an SFTP drop, another message broker), an adapter is how it
 becomes a safe set of MCP tools.
 
 You only write the part that knows your technology. The server core already does

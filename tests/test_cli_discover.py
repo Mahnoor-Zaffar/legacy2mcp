@@ -101,8 +101,34 @@ def test_discover_auto_launches_the_demo_for_an_invocable_contract(tmp_path, mon
 
 
 def test_discover_skips_the_demo_cleanly_for_a_non_invocable_contract(tmp_path, monkeypatch):
-    # A queue-only contract has no runtime adapter at all -- the demo
-    # step must skip with a clear message, not crash the whole command.
+    # A stored-procedure-only contract has no runtime adapter at all -- the
+    # demo step must skip with a clear message, not crash the whole command.
+    from legacy2mcp.discovery.contract import ContractOperation, LegacyInterfaceContract
+
+    contract = LegacyInterfaceContract(
+        source_label="postgres database",
+        generated_at="2026-01-01T00:00:00+00:00",
+        operations=[ContractOperation(name="apply_discount", source_kind="db_proc")],
+    )
+    monkeypatch.setattr(cli_module.storedproc, "contract_from_stored_procedures", lambda *a, **k: contract)
+    monkeypatch.setenv("TEST_DSN", "postgresql://unused")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    served = []
+    monkeypatch.setattr(cli_module.webui, "serve_until_interrupted", lambda server: served.append(server))
+
+    contract_path = tmp_path / "contract.yaml"
+    _cmd_discover(
+        _args(stored_procs=True, db_dialect="postgres", db_dsn_env="TEST_DSN", out=str(contract_path))
+    )
+
+    assert contract_path.exists()
+    assert served == []
+
+
+def test_discover_skips_the_queue_demo_until_the_broker_url_is_set(tmp_path, monkeypatch, capsys):
+    # A queue contract converts now, but every call would fail without a
+    # broker URL -- so the demo waits for it rather than serving dead tools.
+    monkeypatch.delenv("LEGACY_AMQP_URL", raising=False)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     served = []
     monkeypatch.setattr(cli_module.webui, "serve_until_interrupted", lambda server: served.append(server))
@@ -114,6 +140,29 @@ def test_discover_skips_the_demo_cleanly_for_a_non_invocable_contract(tmp_path, 
 
     assert contract_path.exists()
     assert served == []
+    assert "set LEGACY_AMQP_URL to your broker's URL" in capsys.readouterr().err
+
+
+def test_discover_launches_the_queue_demo_once_the_broker_url_is_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("LEGACY_AMQP_URL", "amqp://guest:guest@localhost/")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    served = []
+    monkeypatch.setattr(cli_module.webui, "serve_until_interrupted", lambda server: served.append(server))
+
+    config_path = tmp_path / "config.yaml"
+    _cmd_discover(
+        _args(
+            queue_config=str(_write_queue_config_file(tmp_path)),
+            out=str(tmp_path / "contract.yaml"),
+            write_config=str(config_path),
+            chat_out=str(tmp_path / "chat.html"),
+        )
+    )
+
+    assert len(served) == 1
+    reloaded = cli_module.load_config(str(config_path))
+    assert reloaded.adapters[0].type == "queue"
+    assert reloaded.adapters[0].queue_settings().queues[0].name == "orders.created"
 
 
 def test_discover_no_chat_flag_suppresses_the_demo(tmp_path, monkeypatch):

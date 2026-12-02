@@ -11,7 +11,7 @@ pip install legacy2mcp
 
 Optional extras: `legacy2mcp[analyze]` for codebase analysis, `legacy2mcp[ai]`
 for AI enrichment, and `legacy2mcp[db-postgres]` / `[db-mssql]` / `[db-oracle]`
-for database drivers. legacy2mcp is also published to the
+for database drivers (SQLite needs none). legacy2mcp is also published to the
 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.OWASP/legacy2mcp)
 as `io.github.OWASP/legacy2mcp`.
 
@@ -40,8 +40,12 @@ Choice [1-4]:
 | **Website** | Crawls same-site pages starting there (`--max-pages`/`--max-depth` bound it, default 25/2) the same way `legacy2mcp discover --webpage-url` does, then goes straight to a config instead of stopping at a `contract.yaml`. Every operation still lands at `confidence: low` / `needs_review: true` in the generated TODOs -- going through `init` skips a file, not the review. | No |
 | **GitHub repo / local path** | Clones (or reads) the repo and statically scans its Python source (AST only, never executed) for a `zeep.Client(...)` call, a SQLAlchemy/Flask-SQLAlchemy model, or Flask/FastAPI routes -- picking `soap`/`db`/`rest` accordingly. | Optional |
 
+FHIR servers use a CapabilityStatement rather than OpenAPI by default. See
+[Connect a FHIR server](connecting/fhir.md) for a tested HAPI FHIR R4 example,
+the current discovery limitation, and a small read-only endpoint allowlist.
+
 A live database has a flag of its own (no menu entry): `--db-dialect`
-(`postgres`, `mssql` or `oracle`) with `--db-dsn-env`, the environment
+(`postgres`, `mssql`, `oracle` or `sqlite`) with `--db-dsn-env`, the environment
 variable that holds the DSN -- see
 [A live database](#a-live-database---db-dialect) below.
 
@@ -189,16 +193,21 @@ A few things worth knowing:
   HTML page, for a page `--webpage-url` can't reach: one behind a login,
   saved with the browser's "Save As" or captured by another tool. See
   [below](#a-saved-html-page---html-file).
-- **Stored procedures and queue descriptions are documented, not converted
-  yet.** `--stored-procs` and `--queue-config` still produce real contract
-  entries, but `init --from-contract` skips them with a clear TODO rather
-  than pretending they work: there's no queue adapter yet (see
-  [docs/roadmap.md](roadmap.md)), and a stored procedure is called by
-  listing it under a `db` adapter's `procedures:` by hand (Postgres only
-  so far, see [configuration.md](configuration.md)). Same reason
-  `discover`'s auto-demo (above) has nothing to launch for a contract made
-  up only of those -- it says so and just exits with the contract already
-  written, rather than failing the whole command.
+- **Queue descriptions become a `queue` (RabbitMQ) config.** `init
+  --from-contract` turns a `--queue-config` contract into a `type: queue`
+  adapter with `url_env: LEGACY_AMQP_URL` and writes off (see
+  [configuration.md](configuration.md#point-it-at-a-rabbitmq-queue)).
+  `discover`'s auto-demo for it waits until that variable is set. A
+  contract that mixes REST and queue operations converts the REST ones and
+  skips the queues with a TODO to convert them in their own run.
+- **Stored procedures are documented, not converted yet.** `--stored-procs`
+  still produces real contract entries, but `init --from-contract` skips
+  them with a clear TODO rather than pretending they work: a stored
+  procedure is called by listing it under a `db` adapter's `procedures:` by
+  hand (Postgres only so far, see [configuration.md](configuration.md)).
+  Same reason `discover`'s auto-demo (above) has nothing to launch for a
+  contract made up only of those -- it says so and just exits with the
+  contract already written, rather than failing the whole command.
 - **Every generated server also gets a `describe_capabilities` tool** for
   free -- a connected agent can call it to ask "what can this system do?"
   (every tool's description, side effect, confidence, required fields,
@@ -249,7 +258,8 @@ legacy2mcp init --db-dialect postgres --db-dsn-env LEGACY_DB_DSN --db-schema sal
 
 `init --db-dialect` reads the schema's base tables and their columns from
 the database's system catalog (`information_schema.tables` on Postgres and
-SQL Server, `user_tables` / `all_tables` on Oracle) and writes a starter
+SQL Server, `user_tables` / `all_tables` on Oracle, `sqlite_master` on
+SQLite) and writes a starter
 `type: db` config: every table `operations: [select]`, with
 `allow_write_operations: false`. No row of any table is selected, and
 nothing is written to the database.
@@ -257,10 +267,12 @@ nothing is written to the database.
 - `--db-dsn-env` names the environment variable that holds the DSN. The
   DSN is read from it once and never written: the config's `dsn_env` is
   that variable's name, and a connection error names the variable, not the
-  DSN.
+  DSN. For SQLite the DSN is the path to the database file, which is opened
+  read-only.
 - `--db-schema` picks the schema (Oracle: the owner); the default is
   `public` on Postgres, `dbo` on SQL Server and your own schema on Oracle.
-  Each table in the config gets that `schema`.
+  Each table in the config gets that `schema`. Leave it out for SQLite: a
+  database file has the one schema, `main`.
 - `--db-tables a,b` takes only the tables named (matched without case);
   a name that isn't a base table of the schema is an error. Views are
   never listed.

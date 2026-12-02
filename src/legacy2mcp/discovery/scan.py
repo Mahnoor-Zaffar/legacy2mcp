@@ -38,7 +38,18 @@ _DB_DRIVER_DIALECT = {
     "pyodbc": "mssql",
     "oracledb": "oracle",
     "cx_Oracle": "oracle",
+    "sqlite3": "sqlite",
 }
+
+# The backend part of a SQLAlchemy URL scheme ("postgresql" in "postgresql+psycopg2://").
+_DB_URL_DIALECT = {
+    "postgresql": "postgres",
+    "postgres": "postgres",
+    "mssql": "mssql",
+    "oracle": "oracle",
+    "sqlite": "sqlite",
+}
+_ENGINE_FACTORIES = {"create_engine", "create_async_engine"}
 
 
 @dataclass
@@ -82,6 +93,9 @@ class DbFinding:
     # environment variable that holds its DSN, and the schema that was read.
     dsn_env: str | None = None
     db_schema: str | None = None
+    # Set by a repo scan: the file whose driver import or create_engine() URL
+    # gave the dialect. Only a sqlite dialect uses it, for a review TODO.
+    dialect_file: str | None = None
 
 
 @dataclass
@@ -299,18 +313,44 @@ def _scan_soap(tree: ast.Module, file_label: str) -> SoapFinding | None:
     return None
 
 
-def _scan_db(tree: ast.Module, file_label: str) -> tuple[str | None, list[DbTableFinding]]:
+def _prefer_dialect(current: str | None, found: str | None) -> str | None:
+    """The dialect to keep once `found` has been seen: the latest one, except
+    that sqlite never replaces a server driver. sqlite3 is in the standard
+    library and gets imported for a cache or a test in repos whose real
+    database is something else."""
+    if found is None or (found == "sqlite" and current):
+        return current
+    return found
+
+
+def _engine_url_dialect(call: ast.Call) -> str | None:
+    """Dialect named by the literal URL passed to create_engine() /
+    create_async_engine(); None for a URL held in a variable or env var."""
+    name = _call_name(call.func)
+    if not name or name.rsplit(".", 1)[-1] not in _ENGINE_FACTORIES:
+        return None
+    url = _str_const(call.args[0]) if call.args else None
+    url = url or next((_str_const(kw.value) for kw in call.keywords if kw.arg == "url"), None)
+    if not url or "://" not in url:
+        return None
+    return _DB_URL_DIALECT.get(url.split("://", 1)[0].split("+", 1)[0].lower())
+
+
+def _scan_db(tree: ast.Module, file_label: str) -> tuple[str | None, str | None, list[DbTableFinding]]:
     dialect: str | None = None
+    url_dialect: str | None = None
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+        if isinstance(node, ast.Call):
+            url_dialect = _prefer_dialect(url_dialect, _engine_url_dialect(node))
+        elif isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".")[0]
                 if root in _DB_DRIVER_DIALECT:
-                    dialect = _DB_DRIVER_DIALECT[root]
+                    dialect = _prefer_dialect(dialect, _DB_DRIVER_DIALECT[root])
         elif isinstance(node, ast.ImportFrom) and node.module:
             root = node.module.split(".")[0]
             if root in _DB_DRIVER_DIALECT:
-                dialect = _DB_DRIVER_DIALECT[root]
+                dialect = _prefer_dialect(dialect, _DB_DRIVER_DIALECT[root])
 
     tables: list[DbTableFinding] = []
     for node in ast.walk(tree):
@@ -339,13 +379,16 @@ def _scan_db(tree: ast.Module, file_label: str) -> tuple[str | None, list[DbTabl
         if columns:
             tables.append(DbTableFinding(table=table_name, columns=columns, file=file_label))
 
-    return dialect, tables
+    return dialect, url_dialect, tables
 
 
 def scan_repo(root: Path) -> ScanResult:
     result = ScanResult()
     db_tables: list[DbTableFinding] = []
     db_dialect: str | None = None
+    db_dialect_file: str | None = None
+    url_dialect: str | None = None
+    url_dialect_file: str | None = None
 
     for path in _iter_python_files(root):
         tree = _parse(path)
@@ -358,12 +401,26 @@ def scan_repo(root: Path) -> ScanResult:
         if result.soap is None:
             result.soap = _scan_soap(tree, file_label)
 
-        dialect, tables = _scan_db(tree, file_label)
-        if dialect:
-            db_dialect = dialect
+        dialect, file_url_dialect, tables = _scan_db(tree, file_label)
+        kept = _prefer_dialect(db_dialect, dialect)
+        if kept != db_dialect:
+            db_dialect, db_dialect_file = kept, file_label
+        kept = _prefer_dialect(url_dialect, file_url_dialect)
+        if kept != url_dialect:
+            url_dialect, url_dialect_file = kept, file_label
         db_tables.extend(tables)
 
+    # A create_engine() URL names the database the app connects to, so it wins
+    # over a driver import, except that a sqlite URL doesn't replace a server driver.
+    if url_dialect and _prefer_dialect(db_dialect, url_dialect) == url_dialect:
+        db_dialect, db_dialect_file = url_dialect, url_dialect_file
+
     if db_tables:
-        result.db = DbFinding(dialect=db_dialect, tables=db_tables, needs_review=db_dialect is None)
+        result.db = DbFinding(
+            dialect=db_dialect,
+            tables=db_tables,
+            needs_review=db_dialect is None,
+            dialect_file=db_dialect_file,
+        )
 
     return result

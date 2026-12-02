@@ -189,7 +189,9 @@ See the [security model](docs/security.md).
 > Already have a SOAP service, database, REST API or website instead of a
 > codebase? `legacy2mcp init` connects to it directly. A page behind a login
 > works too: save it from the browser and pass it as `--html-file`. See the
-> [CLI guide](docs/cli.md).
+> [CLI guide](docs/cli.md). RabbitMQ queues can be served too, with
+> read-only peek and opt-in publish tools: see
+> [Configuration](docs/configuration.md#point-it-at-a-rabbitmq-queue).
 
 ## Documentation
 

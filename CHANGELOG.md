@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Queue adapter for RabbitMQ** (#9, #147): a new `type: queue` adapter.
+  Each queue listed in config gets a read-only `peek_<queue>` tool, which
+  returns up to N waiting messages and puts every one back, and a
+  `publish_<queue>` tool, which is a write and only exists with
+  `allow_write_operations: true`. No tool takes a queue name, so only queues
+  in config are reachable. The broker URL is read from the environment
+  variable in `url_env` and never echoed in errors. Peek requeues messages,
+  which marks them `redelivered` and counts toward a quorum queue's
+  `delivery-limit`; the tool's description says so, and `peek: false` turns
+  it off for a queue. Queue tools take the same `authorization` patterns as
+  other adapters. `init --from-contract` turns a `discover --queue-config`
+  contract into this config. Install with `pip install "legacy2mcp[queue]"`.
+  Kafka and SQS are next.
+- **SQLite dialect for the database adapter** (#87): `dialect: sqlite`
+  exposes a SQLite file through the same table allowlist and named queries
+  as the other databases, and `init --db-dialect sqlite` builds a starter
+  config from the file's tables. The DSN is the file's path and the driver
+  is the standard library's `sqlite3`, so there is no extra to install. The
+  file is opened read-only unless `allow_write_operations: true`: with
+  writes off SQLite itself refuses a statement that would change it, and a
+  path that doesn't exist is an error instead of a new empty database. A
+  repo scan (`init --local-path` / `--github-url`) that finds ORM models
+  and `import sqlite3` now writes `dialect: sqlite` instead of defaulting
+  to `postgres`, with a TODO naming the file the import came from; a server
+  driver imported anywhere in the repo still wins.
+- **A repo scan reads the dialect from `create_engine()`**: most SQLAlchemy
+  apps never import their driver, so a scan that found ORM models and only
+  `create_engine("postgresql://...")` or `create_engine("mssql+pyodbc://...")`
+  fell back to `postgres` with a TODO. The scheme of a literal URL passed to
+  `create_engine()` or `create_async_engine()` (positional or `url=`) now
+  sets `postgres`, `mssql`, `oracle` or `sqlite`, and wins over a driver
+  import, except that a `sqlite` URL doesn't replace a server driver, and a
+  `sqlite` dialect from a URL gets the same review TODO naming the file as
+  one from `import sqlite3`. A URL
+  read from a variable or the environment, or one for a database without a
+  dialect yet, keeps the `postgres` default and its TODO.
+
 ### Changed
 
 - **`analyze` reads argparse `add_argument()` calls**: a sub-command's
@@ -23,11 +62,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`discover --postman-file` reads string URLs without a scheme**: a
+  request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
+  kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so
+  the generated REST endpoint could never be reached. The host is now
+  dropped the way Postman reads these URLs.
 - **`analyze` reads `name=` on click and typer commands**: a command
   declared as `@cli.command(name="scan")` is now reported as `cli scan`
   instead of being named after its function (`cli scan-command`). Flow ids
   for click/typer commands can change; re-export selections after
   re-running `analyze`.
+- **`discover --postman-file` keeps requests saved as a URL string**: the
+  v2.1 schema lets a collection item store its `request` as just the URL
+  (`"request": "https://api.example.com/users"`), which Postman sends as a
+  GET. Those items were dropped from the contract without a word; they
+  now become GET operations.
+- **REST params with an `enum` and a non-string `type` can be called
+  again**: `init --from-contract` writes enum values as strings (an
+  integer OpenAPI enum `[10, 50]` becomes `["10", "50"]`), so the tool
+  schema asked for an integer that was also one of those strings, and every
+  call failed validation. The rest adapter now converts enum values to the
+  param's `integer`/`number`/`boolean` type. Values that are not exactly
+  of that type, such as `1_000` or a non-finite `nan`/`inf`, stay strings,
+  so `tools/list` remains valid JSON.
+- **`discover --postman-file` reads a repeated query key as one param**: a
+  key saved more than once (`?tag=a&tag=b`, or twice in `url.query`) gave
+  one contract field per occurrence, so `init --from-contract` wrote the
+  same param twice, possibly with two types (`limit` as both `integer` and
+  `string`). It is now one field, typed from all its values the way
+  `discover --har-file` does it.
+- **`discover --har-file` types a field from every sample**: a query
+  param's type came from one arbitrary observed value, so `q=10` and
+  `q=shoes` could come out as `integer` on some runs, and a body field
+  took the type of its last sample (`2.5` then `1` gave `integer`). Values
+  of both kinds now give `string`, integers mixed with decimals give
+  `number`, and `null` samples are ignored (a field only ever `null` is
+  a `string`).
+- **`discover --har-file` counts a field once per request**: a key repeated
+  in one request (`?tag=a&tag=b`, or the same name in the query and the
+  JSON body) was counted once per occurrence, so a field sent in every
+  request came out as not required ("Observed in 3/2 sampled request(s)"),
+  and a single request with a key repeated three times was enough to pass
+  the three-sample enum threshold and persist its values.
+- **`discover --postman-file` reads every `url.path` shape of the v2.1
+  schema**: a path saved as a string (`"users/:id"`) was split into single
+  characters (`/u/s/e/r/s///:/i/d`), and a path segment saved as a
+  `{"type", "value"}` object stopped the whole import with a `TypeError`.
+  Both now give `/users/{id}` with an `id` path param.
+- **`discover --postman-file` keeps query keys saved without a value**: in
+  a string URL, `?q=` and `?debug` were dropped, while the same keys in
+  `url.query` with an empty value were kept. Postman sends them in both
+  cases, so both now give a `string` query param.
 
 ## [0.8.0] - 2026-11-30
 

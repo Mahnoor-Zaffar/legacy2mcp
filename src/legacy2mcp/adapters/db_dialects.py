@@ -1,18 +1,18 @@
 """
 Per-database dialect plumbing for the DB adapter.
 
-Three things differ across Postgres / SQL Server / Oracle and are
-isolated here so db_adapter.py stays dialect-agnostic:
+Three things differ across Postgres / SQL Server / Oracle / SQLite and
+are isolated here so db_adapter.py stays dialect-agnostic:
   1. Connecting (driver-specific; imported lazily so installing
-     legacy2mcp doesn't require all three DB-API drivers).
+     legacy2mcp doesn't require any of the DB-API drivers).
   2. Introspecting a schema's tables and a table's columns (different
      system catalogs).
   3. Executing SQL written with our own dialect-neutral `:name`
      placeholder convention and a dict of params -- each dialect
      translates that to whatever its driver actually accepts
-     (psycopg: %(name)s with a dict; oracledb: :name with a dict
-     natively; pyodbc: positional `?` with an ordered list, since
-     ODBC has no named-parameter support).
+     (psycopg: %(name)s with a dict; oracledb and sqlite3: :name with
+     a dict natively; pyodbc: positional `?` with an ordered list,
+     since ODBC has no named-parameter support).
 
 db_adapter.py builds all SQL (SELECT/INSERT for allowlisted tables,
 plus the config-supplied named queries) using only `:name` tokens, so
@@ -31,6 +31,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 _PARAM_TOKEN = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
@@ -80,6 +81,12 @@ class DbDialect(ABC):
     in db_adapter.py so the allowlist/schema logic has one home."""
 
     name: str = "base"
+
+    def __init__(self, allow_writes: bool = False):
+        # The adapter's allow_write_operations, for a dialect that can open
+        # its database read-only (SQLite). The server-backed dialects have no
+        # such switch at connect time and don't read it.
+        self.allow_writes = allow_writes
 
     @abstractmethod
     def connect(self, dsn: str, timeout_seconds: float) -> Any:
@@ -491,6 +498,81 @@ class OracleDialect(DbDialect):
         return rows
 
 
+class SqliteDialect(DbDialect):
+    """A SQLite database file; the DSN is its path.
+
+    The file is opened read-only unless the adapter allows writes, so with
+    writes off SQLite itself refuses anything that would change it -- a
+    named query that writes without being marked `write: true` included.
+    Neither mode creates a missing file: a mistyped path is an error, not
+    a new empty database."""
+
+    name = "sqlite"
+
+    def connect(self, dsn: str, timeout_seconds: float) -> Any:
+        import sqlite3
+
+        # as_uri() percent-encodes the path, so a `#` or `?` in a file name
+        # isn't read as the start of the URI's fragment or query.
+        mode = "rw" if self.allow_writes else "ro"
+        uri = f"{Path(dsn).resolve().as_uri()}?mode={mode}"
+        # For sqlite3 the timeout is how long to wait on a file another
+        # process has locked. The connection only works on the thread that
+        # opened it, which is fine while DbAdapter calls the dialect on the
+        # event-loop thread; moving those calls to asyncio.to_thread would
+        # need check_same_thread=False here.
+        return sqlite3.connect(uri, uri=True, timeout=timeout_seconds)
+
+    def list_tables(self, conn: Any, db_schema: str | None) -> list[str]:
+        # Names starting with "sqlite_" are SQLite's own tables. `_` is a
+        # LIKE wildcard, hence the ESCAPE: without it a table called
+        # "sqlitedata" would be left out too.
+        sql = (
+            f"SELECT name FROM {self.qualify('sqlite_master', db_schema)} "
+            "WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
+            "ORDER BY name"
+        )
+        return [r[0] for r in conn.execute(sql).fetchall()]
+
+    def introspect_columns(self, conn: Any, table: str, db_schema: str | None) -> list[ColumnInfo]:
+        # table_xinfo, since table_info leaves generated columns out. The
+        # function form takes the table (and schema) as bound parameters.
+        # `hidden` is 1 for a virtual table's internal columns, which aren't
+        # data and are skipped, and 2 or 3 for a generated column, which
+        # SQLite fills in itself and so is reported as having a default.
+        sql = 'SELECT name, type, "notnull", dflt_value, hidden FROM pragma_table_xinfo(:table'
+        params = {"table": table}
+        if db_schema:
+            sql += ", :schema"
+            params["schema"] = db_schema
+        rows = conn.execute(sql + ")", params).fetchall()
+        return [
+            ColumnInfo(
+                name=name,
+                sql_type=_sqlite_base_type(declared),
+                nullable=not notnull,
+                has_default=default is not None or hidden in (2, 3),
+            )
+            for name, declared, notnull, default, hidden in rows
+            if hidden != 1
+        ]
+
+    def introspect_stored_procedures(self, conn: Any, db_schema: str | None) -> list[ProcedureInfo]:
+        raise NotImplementedError("SQLite has no stored procedures or functions to introspect.")
+
+    def execute_named(self, conn: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        try:
+            rows = self._rows_from_cursor(conn.execute(sql, params))
+            conn.commit()
+        except Exception:
+            # sqlite3 opens a transaction before a write and leaves it open
+            # when the statement fails, which keeps the file locked against
+            # every other writer for as long as this connection is cached.
+            conn.rollback()
+            raise
+        return rows
+
+
 def _pg_escape_percent(text: str) -> str:
     return text.replace("%", "%%")
 
@@ -516,15 +598,23 @@ def _pg_bind_value(sql_type: str, value: Any) -> Any:
     return value
 
 
+def _sqlite_base_type(declared: str | None) -> str:
+    """SQLite reports a column's type as it was declared, length included
+    (`VARCHAR(20)`, `DECIMAL(10, 2)`). The other catalogs report the bare
+    name, which is what sql_to_jsonschema matches on."""
+    return re.sub(r"\s*\(.*?\)", "", declared or "").strip()
+
+
 _DIALECTS: dict[str, type[DbDialect]] = {
     "postgres": PostgresDialect,
     "mssql": SqlServerDialect,
     "oracle": OracleDialect,
+    "sqlite": SqliteDialect,
 }
 
 
-def build_dialect(name: str) -> DbDialect:
+def build_dialect(name: str, allow_writes: bool = False) -> DbDialect:
     cls = _DIALECTS.get(name)
     if cls is None:
         raise ValueError(f"Unknown DB dialect: '{name}'")
-    return cls()
+    return cls(allow_writes=allow_writes)

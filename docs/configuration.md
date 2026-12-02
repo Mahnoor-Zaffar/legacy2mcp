@@ -38,7 +38,7 @@ A production-shaped template with comments lives at [`examples/soap/config.templ
 ## Point it at your own database
 
 ```bash
-pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle
+pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle; sqlite needs no extra
 ```
 
 ```yaml
@@ -47,7 +47,7 @@ adapters:
   - id: orders
     type: db
     config:
-      dialect: postgres             # postgres | mssql | oracle
+      dialect: postgres             # postgres | mssql | oracle | sqlite
       dsn_env: "ORDERS_DB_DSN"      # connection string, read from the environment
       allow_write_operations: false # insert_<table> / write: true queries stay hidden
       tables:
@@ -73,6 +73,13 @@ adapters:
 export ORDERS_DB_DSN=...
 legacy2mcp inspect --config config.yaml   # review the generated tools
 ```
+
+For `dialect: sqlite` the DSN is the path to the database file, and there is no driver to
+install. The file is opened read-only unless `allow_write_operations: true`, so with writes
+off SQLite itself refuses any statement that would change it, and a path that doesn't exist
+is an error rather than a new empty database. SQLite has no stored procedures, so
+`procedures:` doesn't apply to it. The dialect needs SQLite 3.26 or newer, which is what
+`python -c "import sqlite3; print(sqlite3.sqlite_version)"` prints.
 
 Each entry under `procedures:` becomes a `proc_<name>` tool for that stored procedure or
 function. Only the name is configured: its parameters, their `IN`/`OUT`/`INOUT` modes and
@@ -150,6 +157,77 @@ A production-shaped template lives at
 > running against a real backend, same caveat as the SOAP adapter's
 > write-verb heuristic (see [security.md](security.md)).
 
+## Point it at a RabbitMQ queue
+
+```bash
+pip install "legacy2mcp[queue]"   # adds pika
+```
+
+```yaml
+# config.yaml
+adapters:
+  - id: orders_mq
+    type: queue
+    config:
+      broker: rabbitmq
+      url_env: ORDERS_AMQP_URL      # amqp(s)://user:pass@host/vhost, never in the YAML
+      allow_write_operations: false
+      timeout_seconds: 5
+      max_body_bytes: 65536
+      queues:                       # same shape as discover --queue-config
+        - name: order-events
+          direction: both           # read -> peek, write -> publish, both -> both
+          max_messages: 10
+          peek: true                # false: no peek tool for this queue (see below)
+          fields:
+            - { name: orderId, type: integer, required: true }
+            - { name: status, type: string }
+```
+
+Each queue gets fixed tools; none of them takes a queue name, so the LLM can only reach
+the queues listed here:
+
+- **`orders_mq_peek_order_events`** (read-only, for `read` and `both` queues) returns up to
+  `max_messages` waiting messages and puts every one back on the queue:
+
+  ```text
+  orders_mq_peek_order_events {"max_messages": 2}
+  -> {"messages": [{"body": {"orderId": 1001, "status": "paid"}, "headers": {}, "redelivered": false},
+                   {"body": {"orderId": 1002}, "headers": {}, "redelivered": false}],
+      "count": 2, "truncated": true}
+  ```
+
+  `truncated` is true when the peek stopped at its limit, so more messages may be waiting. A
+  body that is valid JSON comes back parsed, anything else as text; a body over
+  `max_body_bytes` is cut short and flagged `"body_truncated": true`. Peeked messages come
+  back marked `redelivered`, and on a quorum queue with a `delivery-limit` every peek counts
+  as a delivery, so repeated peeks can dead-letter a message. The tool's own description
+  says this, so the model sees it too. Set `peek: false` on a queue to drop its peek tool;
+  see [security.md](security.md#queue-adapter-rabbitmq) for what a peek does to a live queue.
+- **`orders_mq_publish_order_events`** (a write, for `write` and `both` queues) only exists
+  with `allow_write_operations: true`. Its arguments are the queue's `fields`, sent as one
+  JSON message through the default exchange:
+
+  ```text
+  orders_mq_publish_order_events {"orderId": 1001, "status": "paid"}
+  -> {"published": true, "message_id": "429f1fc4b9b44fa598cf8b8a878440b2"}
+  ```
+
+Every call opens its own connection and closes it when done. `legacy2mcp init
+--from-contract` turns a `discover --queue-config` contract into this config, with
+`url_env: LEGACY_AMQP_URL` and writes off. A template lives at
+[`examples/queue/config.template.yaml`](../examples/queue/config.template.yaml).
+
+An adapter-level `authorization` block works here as for every other adapter (see
+[Authorization](#authorization)); a queue's tools are `peek_<queue>` and `publish_<queue>`
+without the adapter prefix:
+
+```yaml
+    authorization:
+      allowed_tool_patterns: ["peek_*"]   # serve only the peek tools
+      denied_tool_patterns: ["peek_audit_*"]
+```
+
 ## Configuration reference
 
 | Key | Default | Meaning |
@@ -161,7 +239,7 @@ A production-shaped template lives at
 | `server.path` | `/mcp` | `http` only: the MCP endpoint's path |
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
-| `adapters[].type` | — | `soap`, `db`, or `rest` (implemented); `queue` is on the roadmap |
+| `adapters[].type` | — | `soap`, `db`, `rest`, or `queue` (RabbitMQ) |
 | `adapters[].authorization` | unset | allow/deny tool patterns (see [Authorization](#authorization)) |
 | `authorization` | unset | caller roles (see [Authorization](#authorization)) |
 
@@ -180,8 +258,8 @@ A production-shaped template lives at
 
 | Key | Default | Meaning |
 |---|---|---|
-| `adapters[].config.dialect` | — | `postgres`, `mssql`, or `oracle` |
-| `adapters[].config.dsn_env` | — | env var holding the connection string/DSN |
+| `adapters[].config.dialect` | — | `postgres`, `mssql`, `oracle`, or `sqlite` |
+| `adapters[].config.dsn_env` | — | env var holding the connection string/DSN (for `sqlite`, the path to the database file) |
 | `adapters[].config.allow_write_operations` | `false` | expose `insert_<table>` and `write: true` queries |
 | `adapters[].config.timeout_seconds` | `15` | connection timeout |
 | `adapters[].config.tables[].name` / `.schema` | — | table (and optional schema/owner) to allowlist |
@@ -205,6 +283,21 @@ A production-shaped template lives at
 | `adapters[].config.endpoints[].params[].enum` | unset | a closed set of allowed values, enforced by schema validation — not just descriptive |
 | `adapters[].config.endpoints[].write` | `false` | gates this endpoint behind `allow_write_operations` |
 | `adapters[].config.endpoints[].confidence` / `.error_codes` / `.needs_review` | unset / `[]` / `false` | only ever populated by `legacy2mcp discover` + `init --from-contract` — how much to trust the finding, known error responses, and whether a human should look at it |
+
+**Queue adapter config:**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `adapters[].config.broker` | `rabbitmq` | the only broker so far |
+| `adapters[].config.url_env` | — | env var holding the broker URL (`amqp(s)://user:pass@host/vhost`) |
+| `adapters[].config.allow_write_operations` | `false` | expose the publish tools |
+| `adapters[].config.timeout_seconds` | `5` | connect/socket timeout, and the longest a peek runs |
+| `adapters[].config.max_body_bytes` | `65536` | largest body a publish sends; longer peeked bodies are cut short |
+| `adapters[].config.queues[].name` / `.description` | — | one allowlisted queue |
+| `adapters[].config.queues[].direction` | `both` | `read` (peek tool), `write` (publish tool), or `both` |
+| `adapters[].config.queues[].max_messages` | `10` | most messages one peek returns |
+| `adapters[].config.queues[].peek` | `true` | `false` drops this queue's peek tool (a peek requeues, which sets `redelivered` and counts toward a quorum queue's `delivery-limit`) |
+| `adapters[].config.queues[].fields[].name` / `.type` / `.required` / `.description` | — / `string` / `false` | the publish tool's arguments; `type` is `string`, `integer`, `number`, `boolean`, `object`, or `array` |
 
 **Security config:**
 
@@ -269,9 +362,10 @@ written without the `<adapter_id>_` prefix: `select_*` matches
 `orders_select_customers`. A tool is served only if it matches an allowed
 pattern (when the list is set; an empty list allows nothing) and no denied
 pattern. Deny wins. The patterns apply to what the adapter discovered, so
-`allow_write_operations`, `include_operations` / `exclude_operations` and
-the DB/REST `write` flags stay the ceiling: `["*"]` never brings back a
-write the adapter hid. A hidden tool is left out of `tools/list` and
+`allow_write_operations`, `include_operations` / `exclude_operations`,
+the DB/REST `write` flags and a queue's `direction` / `peek` stay the
+ceiling: `["*"]` never brings back a write the adapter hid, such as a
+queue's `publish_*` tool while writes are off. A hidden tool is left out of `tools/list` and
 `describe_capabilities`, and calling it answers `Unknown tool`, the same as
 a tool that doesn't exist. A pattern that matches no discovered tool logs a
 warning at startup. Per-role patterns are not supported yet, and a `roles`
