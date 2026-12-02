@@ -57,6 +57,22 @@ def test_request_given_as_a_url_string_is_a_get(tmp_path):
     assert [(f.name, f.location, f.type) for f in ops[0].fields] == [("limit", "query", "integer")]
 
 
+def test_query_keys_without_a_value_are_kept(tmp_path):
+    string_url = "https://api.example.com/search?q=&debug&page=1"
+    url_object = {
+        "path": ["search"],
+        "query": [{"key": "q", "value": ""}, {"key": "debug", "value": None}, {"key": "page", "value": "1"}],
+    }
+    items = [
+        {"name": "From string", "request": {"method": "GET", "url": string_url}},
+        {"name": "From object", "request": {"method": "GET", "url": url_object}},
+    ]
+    from_string, from_object = contract_from_postman(_write_items(tmp_path, items)).operations
+    expected = [("q", "query", "string"), ("debug", "query", "string"), ("page", "query", "integer")]
+    assert [(f.name, f.location, f.type) for f in from_string.fields] == expected
+    assert [(f.name, f.location, f.type) for f in from_object.fields] == expected
+
+
 def test_path_templating_and_query_param(tmp_path):
     contract = contract_from_postman(_write_collection(tmp_path))
     get_order = next(op for op in contract.operations if op.name == "Orders_Get_Order")
