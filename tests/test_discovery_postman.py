@@ -123,3 +123,33 @@ def test_string_url_that_is_only_a_path_is_kept(tmp_path):
     items = [{"name": "Get Order", "request": {"method": "GET", "url": "/orders/:orderId"}}]
     op = contract_from_postman(_write_items(tmp_path, items)).operations[0]
     assert op.path == "/orders/{orderId}"
+
+
+def test_url_path_given_as_a_string_is_split_into_segments(tmp_path):
+    items = [
+        {
+            "name": "Get User",
+            "request": {"method": "GET", "url": {"raw": "https://api.example.com/users/:userId", "path": "users/:userId"}},
+        }
+    ]
+    op = contract_from_postman(_write_items(tmp_path, items)).operations[0]
+    assert op.path == "/users/{userId}"
+    assert [(f.name, f.location) for f in op.fields] == [("userId", "path")]
+
+
+def test_url_path_segments_given_as_objects_use_their_value(tmp_path):
+    items = [
+        {
+            "name": "Get User",
+            "request": {
+                "method": "GET",
+                "url": {
+                    "raw": "https://api.example.com/users/:userId",
+                    "path": ["users", {"type": "string", "value": ":userId"}],
+                },
+            },
+        }
+    ]
+    op = contract_from_postman(_write_items(tmp_path, items)).operations[0]
+    assert op.path == "/users/{userId}"
+    assert [(f.name, f.location) for f in op.fields] == [("userId", "path")]
