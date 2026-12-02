@@ -40,6 +40,10 @@ Choice [1-4]:
 | **Website** | Crawls same-site pages starting there (`--max-pages`/`--max-depth` bound it, default 25/2) the same way `legacy2mcp discover --webpage-url` does, then goes straight to a config instead of stopping at a `contract.yaml`. Every operation still lands at `confidence: low` / `needs_review: true` in the generated TODOs -- going through `init` skips a file, not the review. | No |
 | **GitHub repo / local path** | Clones (or reads) the repo and statically scans its Python source (AST only, never executed) for a `zeep.Client(...)` call, a SQLAlchemy/Flask-SQLAlchemy model, or Flask/FastAPI routes -- picking `soap`/`db`/`rest` accordingly. | Optional |
 
+FHIR servers use a CapabilityStatement rather than OpenAPI by default. See
+[Connect a FHIR server](connecting/fhir.md) for a tested HAPI FHIR R4 example,
+the current discovery limitation, and a small read-only endpoint allowlist.
+
 A live database has a flag of its own (no menu entry): `--db-dialect`
 (`postgres`, `mssql`, `oracle` or `sqlite`) with `--db-dsn-env`, the environment
 variable that holds the DSN -- see
