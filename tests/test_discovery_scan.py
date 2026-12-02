@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from legacy2mcp.discovery.classify import build_config
@@ -142,11 +144,29 @@ def test_scan_takes_the_sqlite_dialect_from_a_sqlite3_import(tmp_path):
     assert not any("defaulted to 'postgres'" in todo for todo in todos)
 
 
+def test_scan_flags_a_sqlite_dialect_taken_from_a_sqlite3_import(tmp_path):
+    # the models may use create_engine("postgresql://...") with no driver import,
+    # while a stray `import sqlite3` elsewhere is all the scan sees
+    (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL.replace("import psycopg2\n", ""))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "export.py").write_text("import sqlite3\n")
+    result = scan_repo(tmp_path)
+
+    assert result.db.dialect == "sqlite"
+    _, todos = build_config(result)
+    sqlite_todos = [todo for todo in todos if "from an `import sqlite3`" in todo]
+    assert len(sqlite_todos) == 1
+    assert str(Path("scripts") / "export.py") in sqlite_todos[0]
+
+
 @pytest.mark.parametrize("imports", ["import sqlite3\nimport psycopg2", "import psycopg2\nimport sqlite3"])
 def test_scan_keeps_a_server_driver_over_sqlite3_in_the_same_file(tmp_path, imports):
     (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL.replace("import psycopg2", imports))
+    result = scan_repo(tmp_path)
 
-    assert scan_repo(tmp_path).db.dialect == "postgres"
+    assert result.db.dialect == "postgres"
+    _, todos = build_config(result)
+    assert not any("import sqlite3" in todo for todo in todos)
 
 
 @pytest.mark.parametrize("cache_file", ["a_cache.py", "z_cache.py"])

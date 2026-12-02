@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   path that doesn't exist is an error instead of a new empty database. A
   repo scan (`init --local-path` / `--github-url`) that finds ORM models
   and `import sqlite3` now writes `dialect: sqlite` instead of defaulting
-  to `postgres`; a server driver imported anywhere in the repo still wins.
+  to `postgres`, with a TODO naming the file the import came from; a server
+  driver imported anywhere in the repo still wins.
 
 ### Fixed
 

@@ -83,6 +83,8 @@ class DbFinding:
     # environment variable that holds its DSN, and the schema that was read.
     dsn_env: str | None = None
     db_schema: str | None = None
+    # Set by a repo scan: the file whose driver import gave the dialect.
+    dialect_file: str | None = None
 
 
 @dataclass
@@ -357,6 +359,7 @@ def scan_repo(root: Path) -> ScanResult:
     result = ScanResult()
     db_tables: list[DbTableFinding] = []
     db_dialect: str | None = None
+    db_dialect_file: str | None = None
 
     for path in _iter_python_files(root):
         tree = _parse(path)
@@ -370,10 +373,17 @@ def scan_repo(root: Path) -> ScanResult:
             result.soap = _scan_soap(tree, file_label)
 
         dialect, tables = _scan_db(tree, file_label)
-        db_dialect = _prefer_dialect(db_dialect, dialect)
+        kept = _prefer_dialect(db_dialect, dialect)
+        if kept != db_dialect:
+            db_dialect, db_dialect_file = kept, file_label
         db_tables.extend(tables)
 
     if db_tables:
-        result.db = DbFinding(dialect=db_dialect, tables=db_tables, needs_review=db_dialect is None)
+        result.db = DbFinding(
+            dialect=db_dialect,
+            tables=db_tables,
+            needs_review=db_dialect is None,
+            dialect_file=db_dialect_file,
+        )
 
     return result
