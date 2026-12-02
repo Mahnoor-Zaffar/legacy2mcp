@@ -123,3 +123,24 @@ def test_discover_raises_when_no_spec_found(monkeypatch):
 
     with pytest.raises(openapi.OpenApiError):
         openapi.discover("https://api.example.com")
+
+
+def test_discover_applies_path_level_parameters(monkeypatch):
+    spec = {
+        "paths": {
+            "/orders/{order_id}": {
+                "parameters": [{"name": "order_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+                "get": {"operationId": "get_order"},
+            }
+        }
+    }
+    monkeypatch.setattr(
+        "requests.get", lambda url, timeout: _FakeResponse(200, spec) if url.endswith("/openapi.json") else _FakeResponse(404)
+    )
+
+    routes = openapi.discover("https://api.example.com")
+    params = {p.name: p for p in routes[0].params}
+
+    assert params["order_id"].location == "path"
+    assert params["order_id"].type == "integer"
+    assert params["order_id"].required is True
