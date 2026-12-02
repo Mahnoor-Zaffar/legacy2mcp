@@ -100,6 +100,38 @@ What it does *not* do yet: Kafka and SQS, named exchanges, message
 properties beyond `content_type`, `message_id` and persistence, and TLS
 options beyond what an `amqps://` URL gives pika by default.
 
+## SAP RFC / BAPI adapter
+
+1. **Only explicitly named function modules are reachable.** Every tool is
+   bound to one `functions[].name` entry. There is no generic tool that takes
+   an RFC name. `RFC_READ_TABLE` is refused even when configured, and the
+   transaction helpers are never exposed as tools.
+2. **The first release is read only.** Every function must declare `write`
+   explicitly. A `write: true` entry is accepted but never exposed, even if
+   `allow_write_operations: true`. Commit and rollback support is deferred
+   until it can be tested against a live SAP system.
+3. **Schemas come from SAP metadata.** Import, changing, export, structure,
+   and table metadata is turned into closed JSON schemas. Namespaced SAP
+   names are made MCP safe, and config is rejected when two names would
+   collide after that mapping.
+4. **Connections are isolated.** Discovery and each call use a fresh PyRFC
+   connection and close it afterward. Tool calls pass `timeout_seconds` to
+   the RFC call timeout. A connection is never shared across concurrent
+   calls.
+5. **Credentials stay out of YAML and errors.** User, password, client,
+   application host, and system number come from environment variables named
+   in config. Backend exceptions become clean `AdapterError` messages without
+   connection details.
+6. **BAPI return errors are failures.** A read BAPI that reports `A`, `E`, or
+   `X` in `RETURN` raises `AdapterError`. Warning, information, and success
+   messages remain in the result.
+
+The adapter has not yet been tested against a live SAP system. Its fixtures
+are hand written from the function metadata shapes documented by SAP's
+archived PyRFC project. PyRFC is archived and the NW RFC SDK must be installed
+separately by the user; review the dependency and generated schemas before
+using this adapter in production.
+
 ## REST adapter + `legacy2mcp init`
 
 1. **There is no live schema for a plain REST API** the way there is a
@@ -268,7 +300,7 @@ allow/deny glob patterns (see
 
 - **It only narrows.** Patterns are applied to the tools the adapter
   discovered, so the write gate (`allow_write_operations`), the
-  operation filters and the DB/REST `write` flags stay the ceiling. A
+  operation filters and the DB/REST/SAP `write` flags stay the ceiling. A
   pattern can never expose a write tool that the gate hid.
 - **Deny wins** over allow.
 - **A hidden tool looks like a missing one.** It is left out of
@@ -310,7 +342,7 @@ allow/deny glob patterns (see
 ## Data flow and privacy
 
 - **No telemetry.** legacy2mcp collects no usage data and phones home to nothing. Every network call it makes is one you configured it to make — verified by checking every outbound HTTP call site in the source before writing this sentence.
-- **Adapter calls go exactly where you pointed them, nowhere else.** SOAP calls go to your `wsdl_url`, DB calls go to your `dsn_env` connection, REST calls go to your `base_url`, queue calls go to the broker in your `url_env`.
+- **Adapter calls go exactly where you pointed them, nowhere else.** SOAP calls go to your `wsdl_url`, DB calls go to your `dsn_env` connection, REST calls go to your `base_url`, queue calls go to the broker in your `url_env`, and SAP calls go to the application host in the environment variable named by `ashost_env`.
 - **`legacy2mcp init`'s discovery calls are scoped to what you gave it.** The WSDL path only contacts the URL you passed. The REST path probes the usual OpenAPI/Swagger locations under that URL. `--webpage-url` crawls same-site pages from the URL you passed, bounded by `--max-pages` and `--max-depth`; `--html-file` reads the file you passed and makes no network call. `--db-dialect` connects to the DSN in the environment variable named by `--db-dsn-env` and reads only the system catalog (table and column names); it selects no rows, writes nothing, and records the variable's name, never the DSN. Both the REST and webpage paths follow HTTP redirects, so a server that redirects can send a request to another host. The GitHub/source-code path clones the repo you specify and parses it locally with `ast` — nothing from it is ever executed.
 - **The optional LLM-assist step sends only already-detected, ambiguous fragments — never your repo.** It only runs on the GitHub/source-code path of `legacy2mcp init`, only if you provide an API key, and only sends the specific route names/paths/params the static scan already flagged as ambiguous, not a dump of your source. Skip it entirely with `--scan-only`.
 - **`legacy2mcp discover` reads local files, except `--stored-procs` and `--webpage-url`.** Postman, OpenAPI, HAR, queue and `--html-file` sources never touch the network — they read a file you passed. `--stored-procs` connects to the DSN in the env var you named, the same way the `db` adapter does, only to read the procedure/function catalog. `--webpage-url` fetches the URL you passed and same-site pages linked from it, following HTTP redirects. No raw secret or sampled value is ever written into the resulting `contract.yaml` — see [docs/security.md](security.md).

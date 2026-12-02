@@ -227,6 +227,79 @@ without the adapter prefix:
       denied_tool_patterns: ["peek_audit_*"]
 ```
 
+## SAP RFC / BAPI
+
+> [!WARNING]
+> This adapter has not yet been tested against a live SAP system. Its first
+> release supports reads only and is tested offline against hand-written
+> metadata fixtures based on SAP's archived PyRFC documentation. Validate the
+> generated tools against your system before relying on them.
+
+SAP's NW RFC SDK is proprietary and must be downloaded and installed by the
+user. The adapter also needs an importable module named `pyrfc` that exposes
+the `pyrfc.Connection` API. PyRFC itself is
+[archived upstream](https://github.com/SAP-archive/PyRFC), so legacy2mcp does
+not install or endorse a particular build. SAP's last release, an internal
+build, or a maintained fork can be used if it provides that API.
+
+```yaml
+# config.yaml
+adapters:
+  - id: sap
+    type: sap_rfc
+    config:
+      connection:
+        user_env: SAP_USER
+        password_env: SAP_PASSWORD
+        client_env: SAP_CLIENT
+        ashost_env: SAP_ASHOST
+        sysnr_env: SAP_SYSNR
+        lang: EN
+      timeout_seconds: 15
+      allow_write_operations: false
+      functions:
+        - name: BAPI_USER_GET_DETAIL
+          description: Read one user's details.
+          write: false
+        - name: BAPI_SALESORDER_CREATEFROMDAT2
+          write: true  # accepted for future use, but never exposed yet
+```
+
+```bash
+export SAP_USER=readonly_user
+export SAP_PASSWORD='...'
+export SAP_CLIENT=100
+export SAP_ASHOST=sap.example.internal
+export SAP_SYSNR=00
+
+legacy2mcp inspect --config config.yaml
+```
+
+Every read entry becomes one fixed tool. The model never supplies an RFC
+function name. Function metadata supplies the schema: `IMPORTING`, `CHANGING`
+and `TABLES` parameters are inputs, while `EXPORTING`, `CHANGING` and `TABLES`
+values are returned. Structures and table rows are closed nested objects with
+`additionalProperties: false`. Decimal and NUMC values remain strings, which
+preserves precision and leading zeroes.
+
+SAP namespace slashes are changed to underscores for the MCP tool name, so
+`/ABC/GET_X` becomes `sap__ABC_GET_X`. Config loading fails if two function
+names map to the same tool name. `RFC_READ_TABLE`,
+`BAPI_TRANSACTION_COMMIT`, and `BAPI_TRANSACTION_ROLLBACK` cannot be
+configured as tools.
+
+Discovery uses one short-lived connection for its sequential metadata lookups;
+each tool call opens a separate connection and closes it afterward.
+`timeout_seconds` is passed to PyRFC's per-call timeout option.
+Read BAPIs that report `A`, `E`, or `X` in a `RETURN` structure or table fail
+with `AdapterError`; `W`, `I`, and `S` messages stay in the returned result.
+
+Write entries are accepted so a config can record the intended allowlist, but
+this first version never exposes them, even when `allow_write_operations` is
+true. BAPI commit and rollback support is deferred until it can be validated
+against a live SAP system. Start from
+[`examples/sap-rfc/config.template.yaml`](../examples/sap-rfc/config.template.yaml).
+
 ## Configuration reference
 
 | Key | Default | Meaning |
@@ -238,7 +311,7 @@ without the adapter prefix:
 | `server.path` | `/mcp` | `http` only: the MCP endpoint's path |
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
-| `adapters[].type` | — | `soap`, `db`, `rest`, or `queue` (RabbitMQ) |
+| `adapters[].type` | — | `soap`, `db`, `rest`, `queue` (RabbitMQ), or `sap_rfc` |
 | `adapters[].authorization` | unset | allow/deny tool patterns (see [Authorization](#authorization)) |
 | `authorization` | unset | caller roles (see [Authorization](#authorization)) |
 
@@ -297,6 +370,22 @@ without the adapter prefix:
 | `adapters[].config.queues[].max_messages` | `10` | most messages one peek returns |
 | `adapters[].config.queues[].peek` | `true` | `false` drops this queue's peek tool (a peek requeues, which sets `redelivered` and counts toward a quorum queue's `delivery-limit`) |
 | `adapters[].config.queues[].fields[].name` / `.type` / `.required` / `.description` | — / `string` / `false` | the publish tool's arguments; `type` is `string`, `integer`, `number`, `boolean`, `object`, or `array` |
+
+**SAP RFC adapter config:**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `adapters[].config.connection.user_env` | — | env var holding the SAP user |
+| `adapters[].config.connection.password_env` | — | env var holding the SAP password |
+| `adapters[].config.connection.client_env` | — | env var holding the SAP client number |
+| `adapters[].config.connection.ashost_env` | — | env var holding the application server host |
+| `adapters[].config.connection.sysnr_env` | — | env var holding the SAP system number |
+| `adapters[].config.connection.lang` | `EN` | SAP logon language |
+| `adapters[].config.timeout_seconds` | `15` | per-call RFC timeout |
+| `adapters[].config.allow_write_operations` | `false` | reserved for a later live-validated write implementation; writes are never exposed yet |
+| `adapters[].config.functions[].name` | — | one explicitly allowlisted RFC-enabled function module or BAPI |
+| `adapters[].config.functions[].description` | empty | tool description shown to MCP clients |
+| `adapters[].config.functions[].write` | required | explicit safety classification; `true` entries are hidden in this read-only release |
 
 **Security config:**
 
@@ -362,7 +451,7 @@ written without the `<adapter_id>_` prefix: `select_*` matches
 pattern (when the list is set; an empty list allows nothing) and no denied
 pattern. Deny wins. The patterns apply to what the adapter discovered, so
 `allow_write_operations`, `include_operations` / `exclude_operations`,
-the DB/REST `write` flags and a queue's `direction` / `peek` stay the
+the DB/REST/SAP `write` flags and a queue's `direction` / `peek` stay the
 ceiling: `["*"]` never brings back a write the adapter hid, such as a
 queue's `publish_*` tool while writes are off. A hidden tool is left out of `tools/list` and
 `describe_capabilities`, and calling it answers `Unknown tool`, the same as
