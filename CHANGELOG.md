@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   other adapters. `init --from-contract` turns a `discover --queue-config`
   contract into this config. Install with `pip install "legacy2mcp[queue]"`.
   Kafka and SQS are next.
+- **SQLite dialect for the database adapter** (#87): `dialect: sqlite`
+  exposes a SQLite file through the same table allowlist and named queries
+  as the other databases, and `init --db-dialect sqlite` builds a starter
+  config from the file's tables. The DSN is the file's path and the driver
+  is the standard library's `sqlite3`, so there is no extra to install. The
+  file is opened read-only unless `allow_write_operations: true`: with
+  writes off SQLite itself refuses a statement that would change it, and a
+  path that doesn't exist is an error instead of a new empty database.
 
 ### Fixed
 
