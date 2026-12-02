@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Read-only SAP RFC / BAPI adapter** (#103): a new `type: sap_rfc`
+  adapter exposes only explicitly allowlisted `write: false` function modules.
+  Schemas are introspected from PyRFC function metadata, including closed
+  nested structures and tables, and SAP decimals, NUMC values, dates, times,
+  and binary data keep lossless JSON representations. Credentials come from
+  named environment variables, every call uses its own connection and timeout,
+  and BAPI `RETURN` errors surface as `AdapterError`. `RFC_READ_TABLE` and all
+  writes remain unavailable. Tests use hand-written recorded metadata and a
+  fake connection, with no PyRFC package, NW RFC SDK, or SAP system required.
 - **Queue adapter for RabbitMQ** (#9, #147): a new `type: queue` adapter.
   Each queue listed in config gets a read-only `peek_<queue>` tool, which
   returns up to N waiting messages and puts every one back, and a

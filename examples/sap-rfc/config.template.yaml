@@ -1,0 +1,34 @@
+# SAP RFC/BAPI template. This adapter is read-only and has not yet been
+# validated against a live SAP system. Review docs/configuration.md first.
+
+server:
+  name: sap-read-tools
+
+adapters:
+  - id: sap
+    type: sap_rfc
+    config:
+      connection:
+        user_env: SAP_USER
+        password_env: SAP_PASSWORD
+        client_env: SAP_CLIENT
+        ashost_env: SAP_ASHOST
+        sysnr_env: SAP_SYSNR
+        lang: EN
+      timeout_seconds: 15
+      allow_write_operations: false
+      functions:
+        # Replace these examples with functions approved by your SAP owner.
+        - name: BAPI_USER_GET_DETAIL
+          description: Read one user's details.
+          write: false
+        # Write entries may document a future allowlist, but this release
+        # deliberately exposes no SAP writes, even if the global flag is true.
+        - name: BAPI_SALESORDER_CREATEFROMDAT2
+          description: Reserved for a later, live-validated write adapter.
+          write: true
+
+security:
+  audit:
+    enabled: true
+    path: ./legacy2mcp-audit.log
