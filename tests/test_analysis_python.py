@@ -263,6 +263,204 @@ def test_cli_command_name_keyword():
     assert sorted(e.name for e in result.entry_points) == ["cli export", "cli list", "cli sync-all"]
 
 
+def test_argparse_params():
+    result = _analyze("tool/cli.py", """
+        import argparse
+        from pathlib import Path
+
+        def run(args): ...
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--log-level")
+        sub = parser.add_subparsers()
+
+        p = sub.add_parser("run")
+        p.set_defaults(func=run)
+        p.add_argument("source", type=Path)
+        p.add_argument("target", nargs="?")
+        p.add_argument("-n", "--dry-run", action="store_true")
+        p.add_argument("--port", "-p", type=int, required=True)
+        p.add_argument("--out", dest="output", default="-")
+        p.add_argument("--exclude", action="append")
+        p.add_argument("--ids", type=int, nargs="+")
+        p.add_argument("--color", action=argparse.BooleanOptionalAction)
+        p.add_argument("-v", action="count")
+        p.add_argument("--since", type=lambda s: s)
+        p.add_argument("--plain", nargs=None, type=None)
+        p.add_argument("--version", action="version", version="1")
+        p.add_argument(DYNAMIC)
+        group = p.add_argument_group("auth")
+        either = group.add_mutually_exclusive_group()
+        either.add_argument("--token")
+        p.add_mutually_exclusive_group().add_argument("--quiet", action="store_true")
+
+        p = sub.add_parser("bare")
+        p.set_defaults(func=run)
+    """)
+    run, bare = result.entry_points
+    assert [(p.name, p.type, p.required) for p in run.params] == [
+        ("source", "Path", True),
+        ("target", "str", False),
+        ("dry_run", "bool", False),
+        ("port", "int", True),
+        ("output", "str", False),
+        ("exclude", "list[str]", False),
+        ("ids", "list[int]", False),
+        ("color", "bool", False),
+        ("v", "int", False),
+        ("since", None, False),
+        ("plain", "str", False),
+        ("token", "str", False),
+        ("quiet", "bool", False),
+    ]
+    assert bare.params == []
+
+
+def test_argparse_params_shared_between_subcommands():
+    result = _analyze("tool/cli.py", """
+        def run(args): ...
+
+        def main():
+            common = argparse.ArgumentParser(add_help=False)
+            common.add_argument("--config")
+            sub = argparse.ArgumentParser().add_subparsers()
+
+            a = sub.add_parser("a", parents=[common])
+            add_io(a)
+            b = sub.add_parser("b")
+            add_output(b)
+            c = sub.add_parser("c")
+            for p in (a, b):
+                p.add_argument("--json", action="store_true")
+            for p in others():
+                p.add_argument("--unrelated")
+            a.set_defaults(func=run)
+            b.set_defaults(func=run)
+            c.set_defaults(func=run)
+
+        def add_io(parser):
+            parser.add_argument("--input")
+            add_output(parser)
+
+        def add_output(parser):
+            parser.add_argument("--output")
+    """)
+    assert {e.name: sorted(p.name for p in e.params) for e in result.entry_points} == {
+        "cli a": ["config", "input", "json", "output"],
+        "cli b": ["json", "output"],
+        "cli c": [],
+    }
+
+
+def test_argparse_params_of_an_unnamed_subparsers_object():
+    result = _analyze("tool/cli.py", """
+        def run(args): ...
+
+        sub = argparse.ArgumentParser().add_subparsers()
+        p = (sub or other).add_parser("run")
+        p.add_argument("--path")
+        p.set_defaults(func=run)
+        (sub or other).add_parser("show").set_defaults(func=run)
+    """)
+    assert [(e.name, [p.name for p in e.params]) for e in result.entry_points] == [
+        ("cli run", ["path"]),
+        ("cli show", []),
+    ]
+
+
+def test_argparse_parameters_hide_names_only_inside_their_function():
+    result = _analyze("tool/cli.py", """
+        def run(args): ...
+
+        sub = argparse.ArgumentParser().add_subparsers()
+        p = sub.add_parser("a")
+        p.add_argument("--number", type=lambda p: int(p))
+
+        def build(p, sub):
+            p = sub.add_parser("b")
+
+        p.add_argument("--path")
+        p.set_defaults(func=run)
+    """)
+    assert [(e.name, [p.name for p in e.params]) for e in result.entry_points] == [
+        ("cli a", ["number", "path"]),
+    ]
+
+
+def test_argparse_variables_survive_a_loop_in_the_handler():
+    result = _analyze("tool/cli.py", """
+        sub = argparse.ArgumentParser().add_subparsers()
+        p = sub.add_parser("clean")
+
+        def clean(args):
+            for p, sub in find(args.root):
+                p.unlink()
+
+        p.add_argument("root")
+        p.set_defaults(func=clean)
+
+        def show(args):
+            p, sub = args.pair
+
+        sub.add_parser("show").set_defaults(func=show)
+    """)
+    assert [(e.name, [p.name for p in e.params]) for e in result.entry_points] == [
+        ("cli clean", ["root"]),
+        ("cli show", []),
+    ]
+
+
+def test_argparse_helpers_with_the_same_name_are_skipped():
+    result = _analyze("tool/cli.py", """
+        def run(args): ...
+
+        def build_a(sub):
+            def add(p):
+                p.add_argument("--one")
+            a = sub.add_parser("a")
+            add(a)
+            a.set_defaults(func=run)
+
+        def build_b(sub):
+            def add(p):
+                p.add_argument("--two")
+            b = sub.add_parser("b")
+            add(b)
+            b.set_defaults(func=run)
+    """)
+    assert {e.name: e.params for e in result.entry_points} == {"cli a": [], "cli b": []}
+
+
+def test_argparse_params_do_not_leak_out_of_helpers():
+    result = _analyze("tool/cli.py", """
+        from other import add_output
+
+        def run(args): ...
+
+        sub = argparse.ArgumentParser().add_subparsers()
+        p = sub.add_parser("a")
+        p.set_defaults(func=run)
+
+        def add_input(p):
+            p.add_argument("--input")
+
+        class Report:
+            def add_output(parser):
+                parser.add_argument("--method-only")
+
+        p.add_argument("--own")
+        add_output(p)
+
+        b = sub.add_parser("b")
+        add_input(b)
+        b.set_defaults(func=run)
+    """)
+    assert {e.name: [p.name for p in e.params] for e in result.entry_points} == {
+        "cli a": ["own"],
+        "cli b": ["input"],
+    }
+
+
 def test_django_urls_emit_any_routes_and_mounts():
     result = _analyze("site/urls.py", """
         from django.urls import include, path, re_path
