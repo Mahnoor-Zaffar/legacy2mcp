@@ -38,7 +38,7 @@ A production-shaped template with comments lives at [`examples/soap/config.templ
 ## Point it at your own database
 
 ```bash
-pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle
+pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle; sqlite needs no extra
 ```
 
 ```yaml
@@ -47,7 +47,7 @@ adapters:
   - id: orders
     type: db
     config:
-      dialect: postgres             # postgres | mssql | oracle
+      dialect: postgres             # postgres | mssql | oracle | sqlite
       dsn_env: "ORDERS_DB_DSN"      # connection string, read from the environment
       allow_write_operations: false # insert_<table> / write: true queries stay hidden
       tables:
@@ -73,6 +73,12 @@ adapters:
 export ORDERS_DB_DSN=...
 legacy2mcp inspect --config config.yaml   # review the generated tools
 ```
+
+For `dialect: sqlite` the DSN is the path to the database file, and there is no driver to
+install. The file is opened read-only unless `allow_write_operations: true`, so with writes
+off SQLite itself refuses any statement that would change it, and a path that doesn't exist
+is an error rather than a new empty database. SQLite has no stored procedures, so
+`procedures:` doesn't apply to it.
 
 Each entry under `procedures:` becomes a `proc_<name>` tool for that stored procedure or
 function. Only the name is configured: its parameters, their `IN`/`OUT`/`INOUT` modes and
@@ -251,8 +257,8 @@ without the adapter prefix:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `adapters[].config.dialect` | — | `postgres`, `mssql`, or `oracle` |
-| `adapters[].config.dsn_env` | — | env var holding the connection string/DSN |
+| `adapters[].config.dialect` | — | `postgres`, `mssql`, `oracle`, or `sqlite` |
+| `adapters[].config.dsn_env` | — | env var holding the connection string/DSN (for `sqlite`, the path to the database file) |
 | `adapters[].config.allow_write_operations` | `false` | expose `insert_<table>` and `write: true` queries |
 | `adapters[].config.timeout_seconds` | `15` | connection timeout |
 | `adapters[].config.tables[].name` / `.schema` | — | table (and optional schema/owner) to allowlist |

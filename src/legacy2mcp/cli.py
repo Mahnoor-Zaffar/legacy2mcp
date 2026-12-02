@@ -1145,7 +1145,7 @@ def main() -> None:
     )
     source_group.add_argument(
         "--db-dialect",
-        choices=["postgres", "mssql", "oracle"],
+        choices=["postgres", "mssql", "oracle", "sqlite"],
         help=(
             "A live database: read its tables and columns from the system catalog and write a "
             "starter `type: db` config, every table select-only with writes off. Needs "
@@ -1169,7 +1169,7 @@ def main() -> None:
         help="Env var holding the DB connection string (required with --db-dialect). Only its name is written.",
     )
     init_parser.add_argument(
-        "--db-schema", help="Schema/owner to read (--db-dialect only; default: public / dbo / your own)."
+        "--db-schema", help="Schema/owner to read (--db-dialect only; default: public / dbo / your own / main)."
     )
     init_parser.add_argument(
         "--db-tables",

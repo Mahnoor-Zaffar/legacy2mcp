@@ -1,7 +1,7 @@
 """
 Database adapter.
 
-Points at a Postgres / SQL Server / Oracle database and exposes two
+Points at a Postgres / SQL Server / Oracle / SQLite database and exposes two
 kinds of tools, both explicit opt-in -- there is no path from an LLM
 to arbitrary SQL, ever:
 
@@ -63,7 +63,9 @@ class DbAdapter(BaseAdapter):
     def __init__(self, adapter_id: str, settings: DbAdapterSettings, dialect: DbDialect | None = None):
         super().__init__(adapter_id, settings.model_dump())
         self.settings = settings
-        self.dialect = dialect or build_dialect(settings.dialect)
+        self.dialect = dialect or build_dialect(
+            settings.dialect, allow_writes=settings.allow_write_operations
+        )
         self._conn: Any = None
         # tool name -> ("table_select" | "table_insert" | "query" | "procedure", spec)
         self._tool_index: dict[str, tuple[str, Any]] = {}

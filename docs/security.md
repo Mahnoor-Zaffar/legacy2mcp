@@ -38,6 +38,11 @@ this.
    refuses any table write the procedure attempts anyway -- though not
    every side effect (a sequence's `nextval()`, calls to other systems),
    so mark a procedure `read_only` only when you know what it does.
+7. **A SQLite file is opened read-only unless `allow_write_operations:
+   true`.** With writes off, SQLite itself refuses any statement that
+   would change the file, so a named query that writes without being
+   marked `write: true` fails instead of running. The file is never
+   created: a path that doesn't exist is an error.
 
 What it does *not* do yet: no column-level data masking (if a column
 is allowlisted, its values are returned as-is), no query timeout
