@@ -135,6 +135,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   param, and a key left empty in one request was counted as missing from it
   (`required: false`). They now count as present; like a null body value,
   an empty value doesn't decide the field's type or its enum.
+- **OpenAPI discovery reads Swagger 2.0 parameter types**: Swagger 2.0
+  specs (what `/swagger.json` usually serves) put `type` and `enum` on the
+  parameter itself, not under `schema`, so every path and query param came
+  out as a `string` flagged for review and lost its enum. Both
+  `discover --openapi-file` and `init --rest-url` now read them from
+  wherever the spec puts them.
 
 ## [0.8.0] - 2026-11-30
 

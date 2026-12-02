@@ -58,6 +58,15 @@ def _resolve_ref(spec: dict, schema: dict | None) -> dict:
     return node if isinstance(node, dict) else {}
 
 
+def _parameter_schema(spec: dict, param: dict) -> dict:
+    """OpenAPI 3 puts a parameter's type under `schema`; Swagger 2.0 (what
+    `/swagger.json` usually serves) keeps `type`, `enum` and `format` on the
+    parameter itself. Read whichever the spec uses."""
+    if "schema" in param:
+        return _resolve_ref(spec, param.get("schema"))
+    return param
+
+
 def _body_params(spec: dict, operation: dict) -> list[RouteParam]:
     raw_schema = (
         operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
@@ -100,7 +109,7 @@ def _routes_from_spec(spec: dict) -> list[RouteFinding]:
                 location = param.get("in")
                 if location not in {"path", "query"}:
                     continue  # header/cookie params: not a location the rest adapter supports yet
-                param_type, needs_review = _param_type(_resolve_ref(spec, param.get("schema")))
+                param_type, needs_review = _param_type(_parameter_schema(spec, param))
                 params.append(
                     RouteParam(
                         name=param["name"],
@@ -206,7 +215,7 @@ def contract_from_spec(spec: dict, source_label: str) -> LegacyInterfaceContract
                 location = param.get("in")
                 if location not in {"path", "query"}:
                     continue
-                schema = _resolve_ref(spec, param.get("schema"))
+                schema = _parameter_schema(spec, param)
                 param_type, needs_review = _param_type(schema)
                 fields.append(
                     ContractField(
@@ -214,7 +223,7 @@ def contract_from_spec(spec: dict, source_label: str) -> LegacyInterfaceContract
                         location=location,
                         type=param_type,
                         required=bool(param.get("required", location == "path")),
-                        enum=_field_enum(spec, param.get("schema")),
+                        enum=_field_enum(spec, schema),
                         confidence="high",
                         needs_review=needs_review,
                         description=(param.get("description") or "").strip(),

@@ -102,6 +102,43 @@ def test_contract_from_spec_captures_enum_and_error_codes():
     assert by_field["tag"].required is False
 
 
+_SWAGGER2_SPEC = {
+    "swagger": "2.0",
+    "paths": {
+        "/pet/{petId}": {
+            "get": {
+                "operationId": "getPetById",
+                "parameters": [
+                    {"name": "petId", "in": "path", "required": True, "type": "integer", "format": "int64"},
+                    {"name": "status", "in": "query", "type": "string", "enum": ["available", "sold"]},
+                ],
+                "responses": {"200": {}, "404": {}},
+            }
+        }
+    },
+}
+
+
+def test_contract_from_spec_reads_swagger2_parameter_types():
+    contract = contract_from_spec(_SWAGGER2_SPEC, "swagger.json")
+    fields = {f.name: f for f in contract.operations[0].fields}
+
+    assert fields["petId"].type == "integer"
+    assert fields["petId"].needs_review is False
+    assert fields["status"].type == "string"
+    assert fields["status"].enum == ["available", "sold"]
+    assert fields["status"].needs_review is False
+
+
+def test_swagger2_parameter_types_reach_the_generated_endpoint():
+    config, _todos = build_config_from_contract(contract_from_spec(_SWAGGER2_SPEC, "swagger.json"))
+    Legacy2McpConfig.model_validate(config)
+    endpoint = config["adapters"][0]["config"]["endpoints"][0]
+    params = {p["name"]: p for p in endpoint["params"]}
+    assert params["petId"] == {"name": "petId", "location": "path", "type": "integer", "required": True}
+    assert params["status"]["enum"] == ["available", "sold"]
+
+
 _PATH_LEVEL_SPEC = {
     "openapi": "3.0.0",
     "paths": {
