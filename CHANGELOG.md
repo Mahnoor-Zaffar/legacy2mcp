@@ -123,6 +123,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a string URL, `?q=` and `?debug` were dropped, while the same keys in
   `url.query` with an empty value were kept. Postman sends them in both
   cases, so both now give a `string` query param.
+- **`discover --har-file` keeps query keys sent without a value**: `?q=`
+  and `?debug` were dropped, so a flag sent on every request never became a
+  param, and a key left empty in one request was counted as missing from it
+  (`required: false`). They now count as present; like a null body value,
+  an empty value doesn't decide the field's type or its enum.
 
 ## [0.8.0] - 2026-11-30
 

@@ -179,3 +179,31 @@ def test_key_in_query_and_body_counts_once_per_request(tmp_path):
     by_name = {f.name: f for f in contract.operations[0].fields}
     assert by_name["id"].required is True
     assert by_name["id"].description == "Observed in 2/2 sampled request(s)."
+
+
+def test_query_keys_without_a_value_are_kept(tmp_path):
+    entries = [
+        _entry("GET", "https://api.example.com/search?q=&debug"),
+        _entry("GET", "https://api.example.com/search?q=shoes&debug"),
+        _entry("GET", "https://api.example.com/search?q=10&debug"),
+    ]
+    contract = contract_from_har(_write_har(tmp_path, entries))
+    by_name = {f.name: f for f in contract.operations[0].fields}
+    assert by_name["q"].required is True
+    assert by_name["q"].description == "Observed in 3/3 sampled request(s)."
+    assert by_name["debug"].location == "query"
+    assert by_name["debug"].required is True
+    assert by_name["debug"].type == "string"
+    assert by_name["debug"].enum is None
+
+
+def test_empty_query_values_do_not_decide_the_field_type(tmp_path):
+    entries = [
+        _entry("GET", "https://api.example.com/items?limit="),
+        _entry("GET", "https://api.example.com/items?limit=10"),
+        _entry("GET", "https://api.example.com/items?limit=20"),
+    ]
+    contract = contract_from_har(_write_har(tmp_path, entries))
+    limit = next(f for f in contract.operations[0].fields if f.name == "limit")
+    assert limit.type == "integer"
+    assert limit.required is True
