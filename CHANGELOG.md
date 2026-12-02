@@ -72,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **OpenAPI discovery reads parameters declared on the path item**:
+  parameters listed once under a path (`/users/{userId}: parameters:`)
+  apply to every operation there, but only the operation's own list was
+  read, so `userId` was missing from the contract and the generated
+  endpoint could never fill in its path. Both `discover --openapi-file` and
+  `init --rest-url` now include them; an operation that declares the
+  same `name` and `in` again overrides the path item's.
 - **`discover --postman-file` reads string URLs without a scheme**: a
   request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
   kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so
