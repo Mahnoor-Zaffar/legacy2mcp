@@ -91,15 +91,15 @@ def _db_config(db: DbFinding) -> tuple[dict, list[str]]:
         dialect = "postgres"
         todos.append(
             "Set adapters[0].config.dialect -- an ORM model was found but no "
-            "postgres/mssql/oracle/sqlite driver import, so the dialect defaulted to 'postgres'."
+            "postgres/mssql/oracle/sqlite driver import or create_engine() URL, so the "
+            "dialect defaulted to 'postgres'."
         )
     elif dialect == "sqlite" and db.dialect_file:
-        # sqlite3 is in the standard library, so the import may belong to a cache
-        # or a script while the models live in a server database.
+        # sqlite (`import sqlite3`, a sqlite:/// URL) is common in a cache, a seed
+        # script or a local setup while the models live in a server database.
         todos.append(
-            f"Check adapters[0].config.dialect -- it was set to 'sqlite' from an `import sqlite3` "
-            f"in {db.dialect_file}; if the models live in a server database, set the dialect "
-            f"and the DSN accordingly."
+            f"Check adapters[0].config.dialect -- it was set to 'sqlite' from {db.dialect_file}; "
+            f"if the models live in a server database, set the dialect and the DSN accordingly."
         )
 
     dsn_env = db.dsn_env or "LEGACY_DB_DSN"
