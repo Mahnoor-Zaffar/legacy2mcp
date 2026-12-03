@@ -95,3 +95,14 @@ legacy2mcp inspect --config examples/queue/config.template.yaml
 
 The adapter never creates a queue, so declare `order-events` on the broker
 first (for example from the RabbitMQ management UI) before calling a tool.
+
+## SAP RFC / BAPI
+
+| File | What it shows |
+|------|---------------|
+| [`sap-rfc/config.template.yaml`](sap-rfc/config.template.yaml) | Read-only SAP connection settings, environment-based credentials, and an explicit BAPI allowlist |
+
+The SAP adapter needs SAP's NW RFC SDK and a user-provided module exposing the
+`pyrfc.Connection` API. It has not yet been tested against a live SAP system.
+See [the configuration guide](../docs/configuration.md#sap-rfc--bapi) before
+using the template.

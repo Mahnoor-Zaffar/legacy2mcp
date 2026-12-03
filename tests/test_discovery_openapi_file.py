@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from legacy2mcp.config import Legacy2McpConfig
+from legacy2mcp.discovery.classify import build_config_from_contract
 from legacy2mcp.discovery.contract import ContractError
 from legacy2mcp.discovery.openapi import contract_from_spec, load_spec_from_file
 
@@ -98,3 +100,49 @@ def test_contract_from_spec_captures_enum_and_error_codes():
     by_field = {f.name: f for f in add_pet.fields}
     assert by_field["name"].required is True
     assert by_field["tag"].required is False
+
+
+_PATH_LEVEL_SPEC = {
+    "openapi": "3.0.0",
+    "paths": {
+        "/users/{userId}": {
+            "parameters": [
+                {"name": "userId", "in": "path", "required": True, "schema": {"type": "integer"}},
+                {"name": "fields", "in": "query", "schema": {"type": "string"}},
+            ],
+            "get": {"operationId": "getUser", "responses": {"200": {}}},
+            "delete": {
+                "operationId": "deleteUser",
+                "parameters": [
+                    {"name": "fields", "in": "query", "schema": {"type": "string", "enum": ["id"]}},
+                    {"name": "hard", "in": "query", "schema": {"type": "boolean"}},
+                ],
+                "responses": {"204": {}},
+            },
+        }
+    },
+}
+
+
+def test_contract_from_spec_applies_path_level_parameters():
+    contract = contract_from_spec(_PATH_LEVEL_SPEC, "spec.json")
+    by_name = {op.name: op for op in contract.operations}
+
+    get_fields = {f.name: f for f in by_name["getUser"].fields}
+    assert get_fields["userId"].location == "path"
+    assert get_fields["userId"].type == "integer"
+    assert get_fields["userId"].required is True
+    assert get_fields["fields"].location == "query"
+
+    # The operation's own `fields` replaces the path item's; it is not listed twice.
+    delete_fields = [f.name for f in by_name["deleteUser"].fields]
+    assert sorted(delete_fields) == ["fields", "hard", "userId"]
+    assert next(f for f in by_name["deleteUser"].fields if f.name == "fields").enum == ["id"]
+
+
+def test_path_level_path_param_reaches_the_generated_endpoint():
+    config, _todos = build_config_from_contract(contract_from_spec(_PATH_LEVEL_SPEC, "spec.json"))
+    Legacy2McpConfig.model_validate(config)
+    endpoints = {e["name"]: e for e in config["adapters"][0]["config"]["endpoints"]}
+    params = {p["name"]: p for p in endpoints["getUser"]["params"]}
+    assert params["userId"] == {"name": "userId", "location": "path", "type": "integer", "required": True}

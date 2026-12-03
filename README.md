@@ -191,7 +191,10 @@ See the [security model](docs/security.md).
 > works too: save it from the browser and pass it as `--html-file`. See the
 > [CLI guide](docs/cli.md). RabbitMQ queues can be served too, with
 > read-only peek and opt-in publish tools: see
-> [Configuration](docs/configuration.md#point-it-at-a-rabbitmq-queue).
+> [Configuration](docs/configuration.md#point-it-at-a-rabbitmq-queue). A
+> read-only [SAP RFC / BAPI adapter](docs/configuration.md#sap-rfc--bapi)
+> exposes explicitly allowlisted functions when you provide the NW RFC SDK
+> and a compatible `pyrfc` module.
 
 ## Documentation
 

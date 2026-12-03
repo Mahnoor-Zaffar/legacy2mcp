@@ -1,8 +1,8 @@
 # Adding an adapter for a legacy technology
 
 An **adapter** lets a generated MCP server talk to one kind of backend. legacy2mcp
-ships four: SOAP/WSDL, databases (Postgres, SQL Server, Oracle, SQLite), REST and queues
-(RabbitMQ). If your organisation runs something else (a mainframe transaction, an
+ships five: SOAP/WSDL, databases (Postgres, SQL Server, Oracle, SQLite), REST, queues
+(RabbitMQ), and read-only SAP RFC/BAPI. If your organisation runs something else (a mainframe transaction, an
 IBM i program, an LDAP directory, files on an SFTP drop, another message broker), an adapter is how it
 becomes a safe set of MCP tools.
 
@@ -123,8 +123,11 @@ if adapter_config.type == "csv":
 ```
 
 If the backend needs a third-party client library, import it **inside** the
-adapter (lazily, like the database drivers) and add an optional extra in
-`pyproject.toml` (for example `legacy2mcp[csv]`), so the core install stays small.
+adapter (lazily, like the database drivers). Add a `pyproject.toml` optional
+extra when the dependency is maintained and redistributable (for example
+`legacy2mcp[csv]`), so the core install stays small. If it cannot be
+redistributed or no maintained release exists, document the compatible API
+and let the user install a suitable build, as the SAP RFC adapter does.
 
 ### 4. Test it without the real system
 
