@@ -73,12 +73,16 @@ def _body_params(spec: dict, operation: dict) -> list[RouteParam]:
     return params
 
 
-def _operation_parameters(path_item: dict, operation: dict) -> list:
+def _operation_parameters(spec: dict, path_item: dict, operation: dict) -> list:
     """Parameters declared on the path item apply to every operation under
     it (`/users/{id}: parameters: [id]`); one the operation declares again
-    with the same `name` and `in` replaces it."""
+    with the same `name` and `in` replaces it. A parameter given as a local
+    `$ref` (`#/components/parameters/UserId`) is resolved first, so it is
+    kept and can be overridden by name like an inline one."""
     merged: dict[tuple, Any] = {}
-    for index, param in enumerate([*(path_item.get("parameters") or []), *(operation.get("parameters") or [])]):
+    declared = [*(path_item.get("parameters") or []), *(operation.get("parameters") or [])]
+    for index, raw_param in enumerate(declared):
+        param = _resolve_ref(spec, raw_param) if isinstance(raw_param, dict) else raw_param
         if isinstance(param, dict) and "name" in param and "in" in param:
             merged[(param["name"], param["in"])] = param
         else:
@@ -96,7 +100,7 @@ def _routes_from_spec(spec: dict) -> list[RouteFinding]:
                 continue
 
             params: list[RouteParam] = []
-            for param in _operation_parameters(methods, operation):
+            for param in _operation_parameters(spec, methods, operation):
                 location = param.get("in")
                 if location not in {"path", "query"}:
                     continue  # header/cookie params: not a location the rest adapter supports yet
@@ -202,7 +206,7 @@ def contract_from_spec(spec: dict, source_label: str) -> LegacyInterfaceContract
                 continue
 
             fields: list[ContractField] = []
-            for param in _operation_parameters(methods, operation):
+            for param in _operation_parameters(spec, methods, operation):
                 location = param.get("in")
                 if location not in {"path", "query"}:
                     continue

@@ -78,6 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **OpenAPI discovery resolves `$ref` parameters**: a parameter given as
+  `$ref: '#/components/parameters/UserId'` has no `name` or `in` of its own,
+  so it was skipped and a ref'd path param never reached the contract or
+  the generated endpoint. Both `discover --openapi-file` and
+  `init --rest-url` now resolve local refs first, so the parameter is kept
+  and an operation can still override it by `name` and `in`.
 - **OpenAPI discovery reads parameters declared on the path item**:
   parameters listed once under a path (`/users/{userId}: parameters:`)
   apply to every operation there, but only the operation's own list was

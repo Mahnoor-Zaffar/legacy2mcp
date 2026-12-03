@@ -118,6 +118,30 @@ def test_discover_resolves_dollar_ref_request_body(monkeypatch):
     assert params["status"].required is False
 
 
+def test_discover_resolves_ref_parameters(monkeypatch):
+    spec = {
+        "components": {
+            "parameters": {"OrderId": {"name": "order_id", "in": "path", "required": True, "schema": {"type": "integer"}}}
+        },
+        "paths": {
+            "/orders/{order_id}": {
+                "parameters": [{"$ref": "#/components/parameters/OrderId"}],
+                "get": {"operationId": "get_order"},
+            }
+        },
+    }
+    monkeypatch.setattr(
+        "requests.get", lambda url, timeout: _FakeResponse(200, spec) if url.endswith("/openapi.json") else _FakeResponse(404)
+    )
+
+    routes = openapi.discover("https://api.example.com")
+    params = {p.name: p for p in routes[0].params}
+
+    assert params["order_id"].location == "path"
+    assert params["order_id"].type == "integer"
+    assert params["order_id"].required is True
+
+
 def test_discover_raises_when_no_spec_found(monkeypatch):
     monkeypatch.setattr("requests.get", lambda url, timeout: _FakeResponse(404))
 
