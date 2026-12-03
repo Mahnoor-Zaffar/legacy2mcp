@@ -117,9 +117,66 @@ RestAuthConfig = BasicAuthConfig | BearerAuthConfig | NoAuthConfig
 AuthConfig = SoapAuthConfig
 
 
+def _resolve_file_from_env(env_name: str, purpose: str) -> str:
+    value = os.environ.get(env_name)
+    if not value:
+        raise ValueError(
+            f"Environment variable '{env_name}' is not set (required for {purpose})."
+        )
+    if not Path(value).is_file():
+        raise ValueError(
+            f"File named by environment variable '{env_name}' does not exist "
+            f"(required for {purpose})."
+        )
+    return value
+
+
+class SoapTlsSettings(BaseModel):
+    """Mutual TLS files, all referenced through environment variables."""
+
+    model_config = {"extra": "forbid"}
+
+    client_cert_env: str = Field(min_length=1)
+    client_key_env: str = Field(min_length=1)
+    ca_bundle_env: str | None = None
+
+    def resolve(self) -> tuple[tuple[str, str], bool | str]:
+        cert = _resolve_file_from_env(self.client_cert_env, "the SOAP client certificate")
+        key = _resolve_file_from_env(self.client_key_env, "the SOAP client private key")
+        verify: bool | str = True
+        if self.ca_bundle_env:
+            verify = _resolve_file_from_env(self.ca_bundle_env, "the SOAP server CA bundle")
+        return (cert, key), verify
+
+
+class SoapUsernameTokenSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    username: str = Field(min_length=1)
+    password_env: str = Field(min_length=1)
+    digest: bool = False
+
+    def resolve_password(self) -> str:
+        value = os.environ.get(self.password_env)
+        if value is None:
+            raise ValueError(
+                f"Environment variable '{self.password_env}' is not set "
+                "(required for the SOAP WS-Security UsernameToken)."
+            )
+        return value
+
+
+class SoapWsseSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    username_token: SoapUsernameTokenSettings | None = None
+
+
 class SoapAdapterSettings(BaseModel):
     wsdl_url: str
     auth: SoapAuthConfig = Field(default_factory=NoAuthConfig)
+    tls: SoapTlsSettings | None = None
+    wsse: SoapWsseSettings = Field(default_factory=SoapWsseSettings)
     include_operations: list[str] | None = None
     exclude_operations: list[str] = Field(default_factory=list)
     # Safety default: SOAP operations that look like writes (Create/Update/
