@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and BAPI `RETURN` errors surface as `AdapterError`. `RFC_READ_TABLE` and all
   writes remain unavailable. Tests use hand-written recorded metadata and a
   fake connection, with no PyRFC package, NW RFC SDK, or SAP system required.
+- **A repo scan flags two different server databases**: an app on Postgres
+  plus an ETL or migration script with `create_engine("mssql+pyodbc://...")`
+  (or a driver import) for the old system used to give whichever the scan saw
+  last, with no TODO. When the scan finds more than one server dialect, the
+  config now gets a TODO naming each one and the file it came from, and the
+  dialect that was picked.
 - **Queue adapter for RabbitMQ** (#9, #147): a new `type: queue` adapter.
   Each queue listed in config gets a read-only `peek_<queue>` tool, which
   returns up to N waiting messages and puts every one back, and a
