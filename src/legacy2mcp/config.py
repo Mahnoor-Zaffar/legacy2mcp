@@ -124,9 +124,66 @@ RestAuthConfig = BasicAuthConfig | BearerAuthConfig | NoAuthConfig
 AuthConfig = SoapAuthConfig
 
 
+def _resolve_file_from_env(env_name: str, purpose: str) -> str:
+    value = os.environ.get(env_name)
+    if not value:
+        raise ValueError(
+            f"Environment variable '{env_name}' is not set (required for {purpose})."
+        )
+    if not Path(value).is_file():
+        raise ValueError(
+            f"File named by environment variable '{env_name}' does not exist "
+            f"(required for {purpose})."
+        )
+    return value
+
+
+class SoapTlsSettings(BaseModel):
+    """Mutual TLS files, all referenced through environment variables."""
+
+    model_config = {"extra": "forbid"}
+
+    client_cert_env: str = Field(min_length=1)
+    client_key_env: str = Field(min_length=1)
+    ca_bundle_env: str | None = None
+
+    def resolve(self) -> tuple[tuple[str, str], bool | str]:
+        cert = _resolve_file_from_env(self.client_cert_env, "the SOAP client certificate")
+        key = _resolve_file_from_env(self.client_key_env, "the SOAP client private key")
+        verify: bool | str = True
+        if self.ca_bundle_env:
+            verify = _resolve_file_from_env(self.ca_bundle_env, "the SOAP server CA bundle")
+        return (cert, key), verify
+
+
+class SoapUsernameTokenSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    username: str = Field(min_length=1)
+    password_env: str = Field(min_length=1)
+    digest: bool = False
+
+    def resolve_password(self) -> str:
+        value = os.environ.get(self.password_env)
+        if value is None:
+            raise ValueError(
+                f"Environment variable '{self.password_env}' is not set "
+                "(required for the SOAP WS-Security UsernameToken)."
+            )
+        return value
+
+
+class SoapWsseSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    username_token: SoapUsernameTokenSettings | None = None
+
+
 class SoapAdapterSettings(BaseModel):
     wsdl_url: str
     auth: SoapAuthConfig = Field(default_factory=NoAuthConfig)
+    tls: SoapTlsSettings | None = None
+    wsse: SoapWsseSettings = Field(default_factory=SoapWsseSettings)
     include_operations: list[str] | None = None
     exclude_operations: list[str] = Field(default_factory=list)
     # Safety default: SOAP operations that look like writes (Create/Update/
@@ -273,9 +330,20 @@ class RestEndpointSettings(BaseModel):
 class RestAdapterSettings(BaseModel):
     base_url: str
     auth: RestAuthConfig = Field(default_factory=NoAuthConfig)
+    accept: str | None = None
     allow_write_operations: bool = False
     timeout_seconds: float = 15.0
     endpoints: list[RestEndpointSettings] = Field(default_factory=list)
+
+    @field_validator("accept")
+    @classmethod
+    def validate_accept(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(
+            r"[A-Za-z0-9_.+-]+/[A-Za-z0-9_.+-]+(?:[ \t]*;[ \t]*[A-Za-z0-9_.+-]+=[A-Za-z0-9_.+-]+)*",
+            value,
+        ):
+            raise ValueError("accept must be one media type with optional unquoted parameters and no CR/LF")
+        return value
 
 
 class GraphQLOperationSettings(BaseModel):
@@ -504,7 +572,11 @@ class AdapterAuthorizationConfig(BaseModel):
     """`adapters[].authorization`: glob patterns over this adapter's tool
     names, written without the `<adapter_id>_` prefix. They are applied to
     what `discover_tools()` returned, so they only ever narrow it: the
-    write gates and operation filters stay the ceiling."""
+    write gates and operation filters stay the ceiling.
+
+    `roles` maps a caller's role to the patterns that role may use. Once an
+    adapter has it, a role it doesn't list (or a caller with no role) gets
+    none of this adapter's tools."""
 
     model_config = {"extra": "forbid"}
 
@@ -512,16 +584,8 @@ class AdapterAuthorizationConfig(BaseModel):
     allowed_tool_patterns: list[str] | None = None
     # Deny wins over allow.
     denied_tool_patterns: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _no_role_patterns_yet(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "roles" in data:
-            raise ValueError(
-                "per-role tool patterns (authorization.roles on an adapter) are not supported yet; "
-                "use allowed_tool_patterns / denied_tool_patterns"
-            )
-        return data
+    # None = every caller sees what the two lists above leave; {} = nobody does.
+    roles: dict[str, list[str]] | None = None
 
     @field_validator("allowed_tool_patterns", "denied_tool_patterns")
     @classmethod
@@ -530,6 +594,19 @@ class AdapterAuthorizationConfig(BaseModel):
             if not pattern.strip():
                 raise ValueError("a tool pattern must not be empty")
         return patterns
+
+    @field_validator("roles")
+    @classmethod
+    def _valid_role_patterns(
+        cls, roles: dict[str, list[str]] | None
+    ) -> dict[str, list[str]] | None:
+        for name, patterns in (roles or {}).items():
+            if not _ROLE_NAME.match(name):
+                raise ValueError(f"role name '{name}' may only use letters, digits, '_' and '-'")
+            for pattern in patterns:
+                if not pattern.strip():
+                    raise ValueError(f"a tool pattern for role '{name}' must not be empty")
+        return roles
 
 
 class AdapterConfig(BaseModel):

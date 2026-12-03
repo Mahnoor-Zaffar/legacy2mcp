@@ -305,6 +305,22 @@ load -- only what's in the page's static HTML.
    Since `auth.json` contains plaintext secrets, always add it to `.gitignore`.
 5. **SOAP faults don't leak raw stack traces to the caller.** They're
    caught and re-raised as a plain error message.
+6. **Mutual TLS protects the WSDL fetch and calls.** The same Requests
+   session downloads the WSDL and invokes operations. It presents the client
+   certificate and key named by environment variables, and verifies the
+   server certificate against `ca_bundle_env` or the system trust store. The
+   private key must be unencrypted because Requests cannot load a
+   password-protected key; protect it with filesystem permissions or decrypt
+   it only into a protected runtime secret.
+7. **UsernameToken is message authentication, not encryption.** Its password
+   comes from an environment variable and is never a tool argument or audit
+   field. `digest: false` sends PasswordText inside the TLS-protected SOAP
+   envelope; `digest: true` sends Zeep's digest, nonce, and timestamp. Neither
+   mode signs or encrypts the SOAP body. Confidentiality comes from TLS.
+8. **XML Signature is not in this first slice.** The adapter does not yet
+   sign outgoing SOAP messages or verify a WS-Security signature on a
+   response. Only the HTTPS server certificate is verified. Signature and
+   response-signature modes are deferred to the follow-up `xmlsec` PR.
 
 ## The HTTP transport
 
@@ -336,7 +352,7 @@ call the tools, so:
 ## Tool authorization
 
 An adapter's `authorization` block can hide some of its tools with
-allow/deny glob patterns (see
+allow/deny glob patterns, for every caller or per role (see
 [configuration](configuration.md#authorization)):
 
 - **It only narrows.** Patterns are applied to the tools the adapter
@@ -348,20 +364,27 @@ allow/deny glob patterns (see
   `tools/list` and `describe_capabilities`, and calling it answers
   `Unknown tool`, word for word the error for a tool that doesn't exist,
   so a caller can't learn it is there.
-- **The caller's role is recorded, not yet used to filter.** Over stdio
-  it is `authorization.stdio_role`, over HTTP the role whose token the
-  request carried. It is resolved per request from that request, never
-  from a global. The patterns apply to every caller alike; per-role
-  patterns are planned.
+- **The caller's role picks its tools.** Over stdio the role is
+  `authorization.stdio_role`, over HTTP the role whose token the request
+  carried. It is resolved per request from that request, never from a
+  global. An adapter's `authorization.roles` map gives each role its own
+  patterns, which narrow the allow/deny patterns further: `["*"]` for a
+  role never brings back a denied tool or a write the gate hid.
+- **A role the map doesn't name is denied.** Once an adapter has a
+  `roles` map, a role it doesn't list gets none of that adapter's tools,
+  and so does a caller with no role, including one that sent
+  `server.token_env`'s token. Adapters without a `roles` map serve every
+  caller. A role or role pattern that matches nothing logs a warning at
+  startup.
 
 ## What this does NOT do (yet)
 
-- **No per-role tool access.** Roles identify callers in the audit log,
-  and every role sees the same tools. Patterns that differ by role,
-  attribute-based rules, OAuth/JWT principals and per-role rate limits
-  are [planned](roadmap.md). Over stdio, anything that can spawn the
-  server can call any tool the patterns leave; over HTTP, anything with
-  any accepted token can. Don't expose the server to untrusted callers.
+- **No attribute-based rules or external principals.** A caller's
+  access depends only on its role. Attribute-based rules, OAuth/JWT
+  principals and per-role rate limits are [planned](roadmap.md). Over
+  stdio, anything that can spawn the server has `stdio_role`; over HTTP,
+  anything with a role's token has that role. Don't expose the server to
+  untrusted callers.
 - **The write-operation filter is a name heuristic, not semantic
   analysis.** A WSDL operation named `ProcessRecord` that actually
   deletes data would not be caught by the `_looks_like_write()` check.
@@ -370,10 +393,9 @@ allow/deny glob patterns (see
   consequences -- don't rely on the heuristic alone.
 - **No rate limiting.** A misbehaving or malicious caller can call a
   tool as fast as the underlying SOAP service allows.
-- **No TLS/mTLS configuration is provided for the WSDL endpoint**
-  beyond whatever `zeep`/`requests` do by default over HTTPS. If your
-  legacy system needs client certificates, you'll need to extend
-  `SoapAdapter._get_client()` yourself for now.
+- **No WS-Security XML Signature yet.** UsernameToken and mutual TLS are
+  supported, but SOAP bodies are not signed or encrypted and response XML
+  signatures are not verified. This is the planned second slice of #127.
 - **No encryption at rest for the audit log.** It's a plain JSONL
   file; arguments (which may include business data) are logged as-is.
   Point `security.audit.path` somewhere with appropriate file

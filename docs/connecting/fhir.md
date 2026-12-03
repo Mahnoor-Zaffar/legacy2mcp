@@ -44,7 +44,14 @@ legacy2mcp init \
   --no-chat
 ```
 
-On the tested server, legacy2mcp checked `/openapi.json`, `/swagger.json`,
+The current command also probes `/api-docs` and `/v3/api-docs`, accepts JSON
+or YAML, and warns when discovery yields more than 200 operations. Review
+and reduce that catalog before connecting a client. Downloads above 25 MiB
+are refused; the file-based path below remains available for a reviewed
+local document.
+
+Before those additional paths were supported, the recorded live test
+checked `/openapi.json`, `/swagger.json`,
 `/v1/openapi.json`, and `/api/openapi.json`. Each returned 404, so the command
 warned:
 
@@ -77,8 +84,8 @@ security:
     path: ./legacy2mcp-audit.log
 ```
 
-HAPI does publish an OpenAPI document, but at `/api-docs`, which
-`init --rest-url` does not currently probe. The warning means no document was
+HAPI publishes an OpenAPI document at `/api-docs`, now included in the probe
+list. The historical warning meant no document was
 found at the paths legacy2mcp tried, not that the server has no OpenAPI
 document.
 
@@ -120,9 +127,11 @@ security boundary easier to review.
 
 ## Add a small read only allowlist
 
-Replace the empty adapter with only the FHIR reads you need. This tested
+Replace the empty adapter with only the FHIR reads you need. This
 example exposes the server metadata and a deliberately narrow patient search
-that returns only a count:
+that returns only a count. The live verification recorded above used the
+equivalent `_format=json` query parameter; the configuration below uses the
+adapter's `accept` setting instead:
 
 ```yaml
 server:
@@ -133,6 +142,7 @@ adapters:
     type: rest
     config:
       base_url: https://hapi.fhir.org/baseR4
+      accept: application/fhir+json
       allow_write_operations: false
       timeout_seconds: 30
       endpoints:
@@ -141,12 +151,6 @@ adapters:
           path: /metadata
           description: Read the FHIR server CapabilityStatement.
           write: false
-          params:
-            - name: _format
-              location: query
-              type: string
-              required: true
-              enum: [json]
 
         - name: search_patients
           method: GET
@@ -163,11 +167,6 @@ adapters:
               type: string
               required: true
               enum: [count]
-            - name: _format
-              location: query
-              type: string
-              required: true
-              enum: [json]
 
 security:
   audit:
@@ -175,8 +174,9 @@ security:
     path: ./legacy2mcp-audit.log
 ```
 
-`_format=json` is explicit because the REST adapter does not currently set a
-FHIR `Accept` header. The narrow `_summary=count` search proves the connection
+The reviewed `accept` value sends `Accept: application/fhir+json` on both
+requests, without requiring the model to pass a format argument. The narrow
+`_summary=count` search checks the connection
 without returning patient resources. The live test used the synthetic family
 name `Chalmers`; HAPI returned a FHIR `searchset` Bundle.
 
@@ -196,6 +196,7 @@ adapters:
     type: rest
     config:
       base_url: https://fhir.example.com/r4
+      accept: application/fhir+json
       auth:
         type: bearer
         token_env: FHIR_BEARER_TOKEN

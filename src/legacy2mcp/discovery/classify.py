@@ -102,6 +102,14 @@ def _db_config(db: DbFinding) -> tuple[dict, list[str]]:
             f"if the models live in a server database, set the dialect and the DSN accordingly."
         )
 
+    if len(db.server_dialects) > 1:
+        # e.g. the app on Postgres plus an ETL script reading the old system on SQL Server
+        found = " and ".join(f"'{name}' ({path})" for name, path in sorted(db.server_dialects.items()))
+        todos.append(
+            f"Check adapters[0].config.dialect -- the scan found {found}, and the dialect was "
+            f"set to '{dialect}'; set it to the database the models live in."
+        )
+
     dsn_env = db.dsn_env or "LEGACY_DB_DSN"
     if db.dsn_env:
         todos.append(

@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **SOAP mutual TLS and WS-Security UsernameToken** (#127): the existing
+  `soap` adapter can use environment-named client certificate, unencrypted
+  private-key, and CA-bundle paths on the same Requests session that fetches
+  the WSDL and invokes operations. It can also add a PasswordText or
+  PasswordDigest UsernameToken whose password comes from an environment
+  variable. This first slice adds no dependency; XML Signature and `xmlsec`
+  remain a follow-up.
+- **Per-role tool patterns** (#17): an adapter's `authorization` block takes
+  a `roles` map from a role to the globs that role may use. It narrows what
+  the allow/deny patterns left, per caller, on every request: `tools/list`
+  and `describe_capabilities` show a caller only its role's tools, and
+  calling another of that adapter's tools answers `Unknown tool`. Once an
+  adapter has a `roles` map, a role it doesn't list gets none of its tools,
+  and so does a caller with no role, including one that sent
+  `server.token_env`'s token. Adapters without a `roles` map are unchanged.
+  A role pattern that matches no tool, a role that no caller can have, and
+  an empty map log a warning at startup. A `roles` key under an adapter's
+  `authorization` no longer fails to load.
 - **GraphQL adapter** (#126): a new `type: graphql` adapter. Each operation
   listed in config stores its whole GraphQL document and becomes one tool
   whose arguments are that document's variables, so the model never sends
@@ -31,6 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and BAPI `RETURN` errors surface as `AdapterError`. `RFC_READ_TABLE` and all
   writes remain unavailable. Tests use hand-written recorded metadata and a
   fake connection, with no PyRFC package, NW RFC SDK, or SAP system required.
+- **A repo scan flags two different server databases**: an app on Postgres
+  plus an ETL or migration script with `create_engine("mssql+pyodbc://...")`
+  (or a driver import) for the old system used to give whichever the scan saw
+  last, with no TODO. When the scan finds more than one server dialect, the
+  config now gets a TODO naming each one and the file it came from, and the
+  dialect that was picked.
+- **Configured REST media type** (#176): optional adapter-level `accept`
+  sends a reviewed `Accept` header without exposing headers as tool arguments.
+  Rejects empty or malformed values and CR/LF; existing defaults and basic
+  or bearer authentication are unchanged. The FHIR guide uses it instead of
+  requiring `_format=json` in each tool call.
 - **Queue adapter for RabbitMQ** (#9, #147): a new `type: queue` adapter.
   Each queue listed in config gets a read-only `peek_<queue>` tool, which
   returns up to N waiting messages and puts every one back, and a
@@ -85,6 +114,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **OpenAPI discovery resolves `$ref` parameters**: a parameter given as
+  `$ref: '#/components/parameters/UserId'` has no `name` or `in` of its own,
+  so it was skipped and a ref'd path param never reached the contract or
+  the generated endpoint. Both `discover --openapi-file` and
+  `init --rest-url` now resolve local refs first, so the parameter is kept
+  and an operation can still override it by `name` and `in`.
+- **`analyze` applies FastAPI `include_router(..., prefix=...)`**: a route on
+  a router included with a literal prefix now gets it, also through nested
+  routers and when the router lives in another module. Before, every route
+  of a router included as `app.include_router(items.router, prefix="/items")`
+  lost the prefix, so many came out as `GET /`. Only routes on that router
+  get the prefix, even when one module defines several. Flow ids for those
+  routes change; re-export selections after re-running `analyze`.
 - **OpenAPI discovery reads parameters declared on the path item**:
   parameters listed once under a path (`/users/{userId}: parameters:`)
   apply to every operation there, but only the operation's own list was
@@ -92,6 +134,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   endpoint could never fill in its path. Both `discover --openapi-file` and
   `init --rest-url` now include them; an operation that declares the
   same `name` and `in` again overrides the path item's.
+- **REST OpenAPI discovery** (#175): probe `/api-docs` and `/v3/api-docs`,
+  parse JSON or YAML through the file loader's shared validation boundary,
+  and close streamed downloads at a 25 MiB limit, preserving normal redirects;
+  warn when `init` discovers more than 200 operations so the generated
+  endpoint list is reviewed and reduced before use.
 - **`discover --postman-file` reads string URLs without a scheme**: a
   request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
   kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so
@@ -148,6 +195,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   param, and a key left empty in one request was counted as missing from it
   (`required: false`). They now count as present; like a null body value,
   an empty value doesn't decide the field's type or its enum.
+- **OpenAPI discovery reads Swagger 2.0 parameter types**: Swagger 2.0
+  specs (what `/swagger.json` usually serves) put `type` and `enum` on the
+  parameter itself, not under `schema`, so every path and query param came
+  out as a `string` flagged for review and lost its enum. Both
+  `discover --openapi-file` and `init --rest-url` now read them from
+  wherever the spec puts them.
 
 ## [0.8.0] - 2026-11-30
 

@@ -102,6 +102,43 @@ def test_contract_from_spec_captures_enum_and_error_codes():
     assert by_field["tag"].required is False
 
 
+_SWAGGER2_SPEC = {
+    "swagger": "2.0",
+    "paths": {
+        "/pet/{petId}": {
+            "get": {
+                "operationId": "getPetById",
+                "parameters": [
+                    {"name": "petId", "in": "path", "required": True, "type": "integer", "format": "int64"},
+                    {"name": "status", "in": "query", "type": "string", "enum": ["available", "sold"]},
+                ],
+                "responses": {"200": {}, "404": {}},
+            }
+        }
+    },
+}
+
+
+def test_contract_from_spec_reads_swagger2_parameter_types():
+    contract = contract_from_spec(_SWAGGER2_SPEC, "swagger.json")
+    fields = {f.name: f for f in contract.operations[0].fields}
+
+    assert fields["petId"].type == "integer"
+    assert fields["petId"].needs_review is False
+    assert fields["status"].type == "string"
+    assert fields["status"].enum == ["available", "sold"]
+    assert fields["status"].needs_review is False
+
+
+def test_swagger2_parameter_types_reach_the_generated_endpoint():
+    config, _todos = build_config_from_contract(contract_from_spec(_SWAGGER2_SPEC, "swagger.json"))
+    Legacy2McpConfig.model_validate(config)
+    endpoint = config["adapters"][0]["config"]["endpoints"][0]
+    params = {p["name"]: p for p in endpoint["params"]}
+    assert params["petId"] == {"name": "petId", "location": "path", "type": "integer", "required": True}
+    assert params["status"]["enum"] == ["available", "sold"]
+
+
 _PATH_LEVEL_SPEC = {
     "openapi": "3.0.0",
     "paths": {
@@ -146,3 +183,71 @@ def test_path_level_path_param_reaches_the_generated_endpoint():
     endpoints = {e["name"]: e for e in config["adapters"][0]["config"]["endpoints"]}
     params = {p["name"]: p for p in endpoints["getUser"]["params"]}
     assert params["userId"] == {"name": "userId", "location": "path", "type": "integer", "required": True}
+
+
+_REF_PARAM_SPEC = {
+    "openapi": "3.0.0",
+    "components": {
+        "parameters": {
+            "UserId": {"name": "userId", "in": "path", "required": True, "schema": {"type": "integer"}},
+            "Fields": {"name": "fields", "in": "query", "schema": {"type": "string"}},
+        }
+    },
+    "paths": {
+        "/users/{userId}": {
+            "parameters": [
+                {"$ref": "#/components/parameters/UserId"},
+                {"$ref": "#/components/parameters/Fields"},
+            ],
+            "get": {"operationId": "getUser", "responses": {"200": {}}},
+            "delete": {
+                "operationId": "deleteUser",
+                "parameters": [{"name": "fields", "in": "query", "schema": {"type": "string", "enum": ["id"]}}],
+                "responses": {"204": {}},
+            },
+        }
+    },
+}
+
+
+def test_contract_from_spec_resolves_ref_parameters():
+    contract = contract_from_spec(_REF_PARAM_SPEC, "spec.json")
+    by_name = {op.name: op for op in contract.operations}
+
+    get_fields = {f.name: f for f in by_name["getUser"].fields}
+    assert get_fields["userId"].location == "path"
+    assert get_fields["userId"].type == "integer"
+    assert get_fields["userId"].required is True
+    assert get_fields["fields"].location == "query"
+
+    # The operation's inline `fields` replaces the path item's ref'd one; it is not listed twice.
+    delete_fields = [f.name for f in by_name["deleteUser"].fields]
+    assert sorted(delete_fields) == ["fields", "userId"]
+    assert next(f for f in by_name["deleteUser"].fields if f.name == "fields").enum == ["id"]
+
+
+def test_ref_path_param_reaches_the_generated_endpoint():
+    config, _todos = build_config_from_contract(contract_from_spec(_REF_PARAM_SPEC, "spec.json"))
+    Legacy2McpConfig.model_validate(config)
+    endpoints = {e["name"]: e for e in config["adapters"][0]["config"]["endpoints"]}
+    params = {p["name"]: p for p in endpoints["getUser"]["params"]}
+    assert params["userId"] == {"name": "userId", "location": "path", "type": "integer", "required": True}
+
+
+def test_unresolvable_ref_parameter_is_skipped():
+    spec = {
+        "paths": {
+            "/users": {
+                "get": {
+                    "operationId": "listUsers",
+                    "parameters": [
+                        {"$ref": "#/components/parameters/Missing"},
+                        {"$ref": "other.yaml#/Limit"},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+                    ],
+                }
+            }
+        }
+    }
+    contract = contract_from_spec(spec, "spec.json")
+    assert [f.name for f in contract.operations[0].fields] == ["limit"]

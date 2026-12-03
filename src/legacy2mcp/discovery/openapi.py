@@ -17,13 +17,26 @@ from legacy2mcp.discovery.contract import ContractError, ContractField, Contract
 from legacy2mcp.discovery.heuristics import looks_like_write
 from legacy2mcp.discovery.scan import RouteFinding, RouteParam
 
-_CANDIDATE_PATHS = ("/openapi.json", "/swagger.json", "/v1/openapi.json", "/api/openapi.json")
+_CANDIDATE_PATHS = ("/openapi.json", "/swagger.json", "/v1/openapi.json", "/api/openapi.json", "/api-docs", "/v3/api-docs")
+_MAX_SPEC_BYTES = 25 * 1024 * 1024
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 _OPENAPI_TYPE_MAP = {"integer": "integer", "number": "number", "boolean": "boolean", "string": "string"}
 
 
 class OpenApiError(Exception):
     """Raised when no OpenAPI/Swagger spec could be found at the given base URL."""
+
+
+def _parse_spec(text: str | bytes) -> dict:
+    import yaml
+
+    try:
+        spec = yaml.safe_load(text)  # JSON and YAML share the same validation boundary.
+    except yaml.YAMLError as exc:
+        raise ContractError(f"not valid JSON/YAML: {exc}") from exc
+    if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+        raise ContractError("doesn't look like an OpenAPI/Swagger spec (no top-level 'paths' mapping).")
+    return spec
 
 
 def _param_type(schema: dict | None) -> tuple[str, bool]:
@@ -58,6 +71,15 @@ def _resolve_ref(spec: dict, schema: dict | None) -> dict:
     return node if isinstance(node, dict) else {}
 
 
+def _parameter_schema(spec: dict, param: dict) -> dict:
+    """OpenAPI 3 puts a parameter's type under `schema`; Swagger 2.0 (what
+    `/swagger.json` usually serves) keeps `type`, `enum` and `format` on the
+    parameter itself. Read whichever the spec uses."""
+    if "schema" in param:
+        return _resolve_ref(spec, param.get("schema"))
+    return param
+
+
 def _body_params(spec: dict, operation: dict) -> list[RouteParam]:
     raw_schema = (
         operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
@@ -73,12 +95,16 @@ def _body_params(spec: dict, operation: dict) -> list[RouteParam]:
     return params
 
 
-def _operation_parameters(path_item: dict, operation: dict) -> list:
+def _operation_parameters(spec: dict, path_item: dict, operation: dict) -> list:
     """Parameters declared on the path item apply to every operation under
     it (`/users/{id}: parameters: [id]`); one the operation declares again
-    with the same `name` and `in` replaces it."""
+    with the same `name` and `in` replaces it. A parameter given as a local
+    `$ref` (`#/components/parameters/UserId`) is resolved first, so it is
+    kept and can be overridden by name like an inline one."""
     merged: dict[tuple, Any] = {}
-    for index, param in enumerate([*(path_item.get("parameters") or []), *(operation.get("parameters") or [])]):
+    declared = [*(path_item.get("parameters") or []), *(operation.get("parameters") or [])]
+    for index, raw_param in enumerate(declared):
+        param = _resolve_ref(spec, raw_param) if isinstance(raw_param, dict) else raw_param
         if isinstance(param, dict) and "name" in param and "in" in param:
             merged[(param["name"], param["in"])] = param
         else:
@@ -96,11 +122,11 @@ def _routes_from_spec(spec: dict) -> list[RouteFinding]:
                 continue
 
             params: list[RouteParam] = []
-            for param in _operation_parameters(methods, operation):
+            for param in _operation_parameters(spec, methods, operation):
                 location = param.get("in")
                 if location not in {"path", "query"}:
                     continue  # header/cookie params: not a location the rest adapter supports yet
-                param_type, needs_review = _param_type(_resolve_ref(spec, param.get("schema")))
+                param_type, needs_review = _param_type(_parameter_schema(spec, param))
                 params.append(
                     RouteParam(
                         name=param["name"],
@@ -128,32 +154,41 @@ def _routes_from_spec(spec: dict) -> list[RouteFinding]:
 def discover(base_url: str, timeout: float = 10.0) -> list[RouteFinding]:
     """Try each conventional spec path under `base_url` in turn; return the
     routes from the first one that parses as an OpenAPI/Swagger document
-    (has a `paths` key). Raises OpenApiError if none do -- callers should
+    (has a `paths` mapping). Raises OpenApiError if none do -- callers should
     fall back to an empty scaffold, not guess at endpoints that were never
     actually found."""
     import requests
 
     base = base_url.rstrip("/")
+    attempted: list[str] = []
     for suffix in _CANDIDATE_PATHS:
+        attempted.append(suffix)
         try:
-            response = requests.get(f"{base}{suffix}", timeout=timeout)
-            if response.status_code != 200:
-                continue
-            spec = response.json()
-        except (requests.exceptions.RequestException, ValueError):
+            # Retain normal redirects; bound the final decompressed response below.
+            with requests.get(f"{base}{suffix}", timeout=timeout, stream=True) as response:
+                if response.status_code != 200:
+                    continue
+                body = bytearray()
+                for chunk in response.iter_content(chunk_size=64 * 1024):
+                    # Count decompressed bytes actually received, not Content-Length.
+                    if len(body) + len(chunk) > _MAX_SPEC_BYTES:
+                        raise OpenApiError(
+                            f"OpenAPI spec at {base}{suffix} exceeds {_MAX_SPEC_BYTES} bytes; "
+                            f"download and review a smaller spec (tried {', '.join(attempted)})."
+                        )
+                    body.extend(chunk)
+                spec = _parse_spec(bytes(body))
+        except (requests.exceptions.RequestException, ContractError):
             continue
-        if isinstance(spec, dict) and "paths" in spec:
-            return _routes_from_spec(spec)
+        return _routes_from_spec(spec)
 
     raise OpenApiError(f"No OpenAPI/Swagger spec found at {base} (tried {', '.join(_CANDIDATE_PATHS)}).")
 
 
 def load_spec_from_file(path: str) -> dict:
-    """Load a local OpenAPI/Swagger spec file -- JSON or YAML, by extension.
+    """Load a local OpenAPI/Swagger spec file -- JSON or YAML, by content.
     Used by `legacy2mcp discover --openapi-file`, for a spec that isn't
     served at a live URL (checked into a repo, handed over as a file, ...)."""
-    import yaml
-
     try:
         with open(path, "r", encoding="utf-8") as f:
             text = f.read()
@@ -161,13 +196,9 @@ def load_spec_from_file(path: str) -> dict:
         raise ContractError(f"Could not read OpenAPI spec '{path}': {exc}") from exc
 
     try:
-        spec = yaml.safe_load(text)  # YAML is a superset of JSON -- one parser handles both extensions
-    except yaml.YAMLError as exc:
-        raise ContractError(f"'{path}' is not valid JSON/YAML: {exc}") from exc
-
-    if not isinstance(spec, dict) or "paths" not in spec:
-        raise ContractError(f"'{path}' doesn't look like an OpenAPI/Swagger spec (no top-level 'paths').")
-    return spec
+        return _parse_spec(text)
+    except ContractError as exc:
+        raise ContractError(f"'{path}' {exc}") from exc
 
 
 def _field_enum(spec: dict, schema: dict | None) -> list[str] | None:
@@ -202,11 +233,11 @@ def contract_from_spec(spec: dict, source_label: str) -> LegacyInterfaceContract
                 continue
 
             fields: list[ContractField] = []
-            for param in _operation_parameters(methods, operation):
+            for param in _operation_parameters(spec, methods, operation):
                 location = param.get("in")
                 if location not in {"path", "query"}:
                     continue
-                schema = _resolve_ref(spec, param.get("schema"))
+                schema = _parameter_schema(spec, param)
                 param_type, needs_review = _param_type(schema)
                 fields.append(
                     ContractField(
@@ -214,7 +245,7 @@ def contract_from_spec(spec: dict, source_label: str) -> LegacyInterfaceContract
                         location=location,
                         type=param_type,
                         required=bool(param.get("required", location == "path")),
-                        enum=_field_enum(spec, param.get("schema")),
+                        enum=_field_enum(spec, schema),
                         confidence="high",
                         needs_review=needs_review,
                         description=(param.get("description") or "").strip(),
