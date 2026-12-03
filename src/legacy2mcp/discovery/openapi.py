@@ -17,13 +17,26 @@ from legacy2mcp.discovery.contract import ContractError, ContractField, Contract
 from legacy2mcp.discovery.heuristics import looks_like_write
 from legacy2mcp.discovery.scan import RouteFinding, RouteParam
 
-_CANDIDATE_PATHS = ("/openapi.json", "/swagger.json", "/v1/openapi.json", "/api/openapi.json")
+_CANDIDATE_PATHS = ("/openapi.json", "/swagger.json", "/v1/openapi.json", "/api/openapi.json", "/api-docs", "/v3/api-docs")
+_MAX_SPEC_BYTES = 25 * 1024 * 1024
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 _OPENAPI_TYPE_MAP = {"integer": "integer", "number": "number", "boolean": "boolean", "string": "string"}
 
 
 class OpenApiError(Exception):
     """Raised when no OpenAPI/Swagger spec could be found at the given base URL."""
+
+
+def _parse_spec(text: str | bytes) -> dict:
+    import yaml
+
+    try:
+        spec = yaml.safe_load(text)  # JSON and YAML share the same validation boundary.
+    except yaml.YAMLError as exc:
+        raise ContractError(f"not valid JSON/YAML: {exc}") from exc
+    if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+        raise ContractError("doesn't look like an OpenAPI/Swagger spec (no top-level 'paths' mapping).")
+    return spec
 
 
 def _param_type(schema: dict | None) -> tuple[str, bool]:
@@ -141,32 +154,41 @@ def _routes_from_spec(spec: dict) -> list[RouteFinding]:
 def discover(base_url: str, timeout: float = 10.0) -> list[RouteFinding]:
     """Try each conventional spec path under `base_url` in turn; return the
     routes from the first one that parses as an OpenAPI/Swagger document
-    (has a `paths` key). Raises OpenApiError if none do -- callers should
+    (has a `paths` mapping). Raises OpenApiError if none do -- callers should
     fall back to an empty scaffold, not guess at endpoints that were never
     actually found."""
     import requests
 
     base = base_url.rstrip("/")
+    attempted: list[str] = []
     for suffix in _CANDIDATE_PATHS:
+        attempted.append(suffix)
         try:
-            response = requests.get(f"{base}{suffix}", timeout=timeout)
-            if response.status_code != 200:
-                continue
-            spec = response.json()
-        except (requests.exceptions.RequestException, ValueError):
+            # Retain normal redirects; bound the final decompressed response below.
+            with requests.get(f"{base}{suffix}", timeout=timeout, stream=True) as response:
+                if response.status_code != 200:
+                    continue
+                body = bytearray()
+                for chunk in response.iter_content(chunk_size=64 * 1024):
+                    # Count decompressed bytes actually received, not Content-Length.
+                    if len(body) + len(chunk) > _MAX_SPEC_BYTES:
+                        raise OpenApiError(
+                            f"OpenAPI spec at {base}{suffix} exceeds {_MAX_SPEC_BYTES} bytes; "
+                            f"download and review a smaller spec (tried {', '.join(attempted)})."
+                        )
+                    body.extend(chunk)
+                spec = _parse_spec(bytes(body))
+        except (requests.exceptions.RequestException, ContractError):
             continue
-        if isinstance(spec, dict) and "paths" in spec:
-            return _routes_from_spec(spec)
+        return _routes_from_spec(spec)
 
     raise OpenApiError(f"No OpenAPI/Swagger spec found at {base} (tried {', '.join(_CANDIDATE_PATHS)}).")
 
 
 def load_spec_from_file(path: str) -> dict:
-    """Load a local OpenAPI/Swagger spec file -- JSON or YAML, by extension.
+    """Load a local OpenAPI/Swagger spec file -- JSON or YAML, by content.
     Used by `legacy2mcp discover --openapi-file`, for a spec that isn't
     served at a live URL (checked into a repo, handed over as a file, ...)."""
-    import yaml
-
     try:
         with open(path, "r", encoding="utf-8") as f:
             text = f.read()
@@ -174,13 +196,9 @@ def load_spec_from_file(path: str) -> dict:
         raise ContractError(f"Could not read OpenAPI spec '{path}': {exc}") from exc
 
     try:
-        spec = yaml.safe_load(text)  # YAML is a superset of JSON -- one parser handles both extensions
-    except yaml.YAMLError as exc:
-        raise ContractError(f"'{path}' is not valid JSON/YAML: {exc}") from exc
-
-    if not isinstance(spec, dict) or "paths" not in spec:
-        raise ContractError(f"'{path}' doesn't look like an OpenAPI/Swagger spec (no top-level 'paths').")
-    return spec
+        return _parse_spec(text)
+    except ContractError as exc:
+        raise ContractError(f"'{path}' {exc}") from exc
 
 
 def _field_enum(spec: dict, schema: dict | None) -> list[str] | None:

@@ -44,7 +44,14 @@ legacy2mcp init \
   --no-chat
 ```
 
-On the tested server, legacy2mcp checked `/openapi.json`, `/swagger.json`,
+The current command also probes `/api-docs` and `/v3/api-docs`, accepts JSON
+or YAML, and warns when discovery yields more than 200 operations. Review
+and reduce that catalog before connecting a client. Downloads above 25 MiB
+are refused; the file-based path below remains available for a reviewed
+local document.
+
+Before those additional paths were supported, the recorded live test
+checked `/openapi.json`, `/swagger.json`,
 `/v1/openapi.json`, and `/api/openapi.json`. Each returned 404, so the command
 warned:
 
@@ -77,8 +84,8 @@ security:
     path: ./legacy2mcp-audit.log
 ```
 
-HAPI does publish an OpenAPI document, but at `/api-docs`, which
-`init --rest-url` does not currently probe. The warning means no document was
+HAPI publishes an OpenAPI document at `/api-docs`, now included in the probe
+list. The historical warning meant no document was
 found at the paths legacy2mcp tried, not that the server has no OpenAPI
 document.
 

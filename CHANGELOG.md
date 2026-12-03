@@ -116,6 +116,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   endpoint could never fill in its path. Both `discover --openapi-file` and
   `init --rest-url` now include them; an operation that declares the
   same `name` and `in` again overrides the path item's.
+- **REST OpenAPI discovery** (#175): probe `/api-docs` and `/v3/api-docs`,
+  parse JSON or YAML through the file loader's shared validation boundary,
+  and close streamed downloads at a 25 MiB limit, preserving normal redirects;
+  warn when `init` discovers more than 200 operations so the generated
+  endpoint list is reviewed and reduced before use.
 - **`discover --postman-file` reads string URLs without a scheme**: a
   request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
   kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so
