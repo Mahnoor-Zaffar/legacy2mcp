@@ -102,6 +102,33 @@ def test_discover_maps_params_and_skips_header_location(monkeypatch):
     assert create_order_params["tags"].needs_review is True  # array type -- not one of our scalars
 
 
+def test_discover_reads_swagger2_parameter_types(monkeypatch):
+    spec = {
+        "swagger": "2.0",
+        "paths": {
+            "/pet/{petId}": {
+                "get": {
+                    "operationId": "getPetById",
+                    "parameters": [
+                        {"name": "petId", "in": "path", "required": True, "type": "integer", "format": "int64"},
+                        {"name": "verbose", "in": "query", "type": "boolean"},
+                    ],
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(
+        "requests.get", lambda url, timeout: _FakeResponse(200, spec) if url.endswith("/swagger.json") else _FakeResponse(404)
+    )
+
+    params = {p.name: p for p in openapi.discover("https://api.example.com")[0].params}
+
+    assert params["petId"].type == "integer"
+    assert params["petId"].needs_review is False
+    assert params["verbose"].type == "boolean"
+    assert params["verbose"].needs_review is False
+
+
 def test_discover_resolves_dollar_ref_request_body(monkeypatch):
     # Mirrors the real Swagger Petstore spec: requestBody.schema is a
     # $ref to #/components/schemas/Pet rather than inline properties.
@@ -116,6 +143,30 @@ def test_discover_resolves_dollar_ref_request_body(monkeypatch):
     assert params["name"].location == "body"
     assert params["name"].required is True
     assert params["status"].required is False
+
+
+def test_discover_resolves_ref_parameters(monkeypatch):
+    spec = {
+        "components": {
+            "parameters": {"OrderId": {"name": "order_id", "in": "path", "required": True, "schema": {"type": "integer"}}}
+        },
+        "paths": {
+            "/orders/{order_id}": {
+                "parameters": [{"$ref": "#/components/parameters/OrderId"}],
+                "get": {"operationId": "get_order"},
+            }
+        },
+    }
+    monkeypatch.setattr(
+        "requests.get", lambda url, timeout: _FakeResponse(200, spec) if url.endswith("/openapi.json") else _FakeResponse(404)
+    )
+
+    routes = openapi.discover("https://api.example.com")
+    params = {p.name: p for p in routes[0].params}
+
+    assert params["order_id"].location == "path"
+    assert params["order_id"].type == "integer"
+    assert params["order_id"].required is True
 
 
 def test_discover_raises_when_no_spec_found(monkeypatch):
