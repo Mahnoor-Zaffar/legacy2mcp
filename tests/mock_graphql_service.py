@@ -53,6 +53,11 @@ class _Root:
         return None if invoice is None else {**invoice, "status": "cancelled"}
 
 
+# Every document POSTed to /graphql, so a test can check exactly what
+# reached the server (the server runs in a thread of the test process).
+RECEIVED: list[str] = []
+
+
 def create_app(token: str | None = None) -> Flask:
     app = Flask(__name__)
     schema = build_schema(SDL)
@@ -62,6 +67,7 @@ def create_app(token: str | None = None) -> Flask:
         if token is not None and request.headers.get("Authorization") != f"Bearer {token}":
             return jsonify({"errors": [{"message": "unauthorized"}]}), 401
         body = request.get_json(silent=True) or {}
+        RECEIVED.append(body.get("query", ""))
         result = graphql_sync(
             schema,
             body.get("query", ""),

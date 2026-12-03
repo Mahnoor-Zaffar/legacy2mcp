@@ -112,8 +112,11 @@ options beyond what an `amqps://` URL gives pika by default.
    each document once when the config is loaded. The operation type
    decides read vs write: a `mutation` is a write even if nothing in the
    config says so, and a `subscription` is rejected. A document with more
-   than one operation must name the one to run in `operation_name`, so
-   what runs is always what was reviewed.
+   than one operation must name the one to run in `operation_name`, and
+   only that operation and the document's fragments are sent: anything
+   else stored beside it, such as a mutation, never reaches the server,
+   whether or not the server honours `operationName`. Unknown config keys
+   are an error, so a typo or a `write:` flag can't be silently ignored.
 3. **Mutations are hidden by default.** A mutation's tool only exists with
    `allow_write_operations: true` on the adapter.
 4. **No free-form inputs.** Variables map from GraphQL's built-in scalars

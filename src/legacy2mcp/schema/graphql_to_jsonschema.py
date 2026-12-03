@@ -42,6 +42,11 @@ class ParsedOperation:
     # The operation's own name, or None for an anonymous one.
     operation_name: str | None
     input_schema: dict[str, Any]
+    # What gets POSTed: the selected operation plus the document's
+    # fragments, nothing else. A mutation stored next to the selected
+    # query never leaves this process, so it can't run even on a server
+    # that ignores `operationName`.
+    document: str
 
 
 def _graphql() -> Any:
@@ -126,9 +131,13 @@ def parse_operation(
         if isinstance(var.type, graphql.NonNullTypeNode) and var.default_value is None:
             required.append(var_name)
 
+    fragments = [d for d in ast.definitions if isinstance(d, graphql.FragmentDefinitionNode)]
+    sent = graphql.print_ast(graphql.DocumentNode(definitions=(operation, *fragments)))
+
     return ParsedOperation(
         operation_type=operation_type,
         operation_name=operation.name.value if operation.name else None,
+        document=sent,
         input_schema={
             "type": "object",
             "properties": properties,

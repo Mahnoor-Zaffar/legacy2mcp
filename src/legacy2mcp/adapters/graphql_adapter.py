@@ -114,7 +114,7 @@ class GraphQLAdapter(BaseAdapter):
         if op is None:
             raise AdapterError(f"Unknown tool '{tool_name}' for adapter '{self.adapter_id}'.")
 
-        payload: dict[str, Any] = {"query": op.query, "variables": arguments}
+        payload: dict[str, Any] = {"query": op.parsed.document, "variables": arguments}
         if op.operation_name:
             payload["operationName"] = op.operation_name
 

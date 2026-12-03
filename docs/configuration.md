@@ -351,7 +351,7 @@ see [security.md](security.md#graphql-adapter) for what is and isn't checked.
 | `adapters[].config.scalars` | `{}` | custom scalar name → `string`, `integer`, `number` or `boolean`; any other non-built-in variable type is a config error |
 | `adapters[].config.operations[].name` / `.description` | — | one allowlisted operation; `name` is the tool-name suffix |
 | `adapters[].config.operations[].query` | — | the full GraphQL document; its variables become the tool's arguments |
-| `adapters[].config.operations[].operation_name` | unset | which operation to run, required when `query` holds more than one |
+| `adapters[].config.operations[].operation_name` | unset | which operation to run, required when `query` holds more than one; only it and the document's fragments are sent |
 
 **Security config:**
 

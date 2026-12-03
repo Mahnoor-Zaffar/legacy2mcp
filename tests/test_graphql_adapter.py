@@ -20,7 +20,12 @@ from legacy2mcp.config import (
 )
 from legacy2mcp.security.validation import ValidationError, validate_arguments
 from legacy2mcp.server import Legacy2McpApp
-from tests.mock_graphql_service import create_app
+
+# The graphql extra is optional: without it this module is skipped and the
+# rest of the suite still runs on the core install.
+pytest.importorskip("graphql")
+
+from tests import mock_graphql_service  # noqa: E402  (imports graphql-core)
 
 PORT = 8297
 URL = f"http://127.0.0.1:{PORT}/graphql"
@@ -35,8 +40,8 @@ CANCEL_INVOICE = "mutation Cancel($id: ID!) { cancelInvoice(id: $id) { id status
 
 
 @pytest.fixture(scope="module", autouse=True)
-def mock_graphql_service():
-    app = create_app(token=TOKEN)
+def graphql_server():
+    app =mock_graphql_service.create_app(token=TOKEN)
     thread = threading.Thread(
         target=lambda: app.run(host="127.0.0.1", port=PORT, use_reloader=False),
         daemon=True,
@@ -162,6 +167,49 @@ def test_operation_name_picks_one_operation_of_several():
     )
     result = asyncio.run(adapter.invoke("billing_listing", {"status": "open"}))
     assert result == {"invoices": [{"id": "2", "status": "open"}]}
+
+
+def test_a_mutation_next_to_the_selected_query_never_reaches_the_server():
+    # operation_name picks the query, so the tool is a read and is exposed --
+    # but the mutation stored beside it must not be sent at all, whether or
+    # not the server honours operationName.
+    document = GET_INVOICE + " mutation Wipe { cancelInvoice(id: \"1\") { id } }"
+    adapter = _adapter(operations=[{"name": "get", "query": document, "operation_name": "GetInvoice"}])
+    [tool] = adapter.discover_tools()
+    assert tool.metadata["side_effect"] == "read"
+
+    mock_graphql_service.RECEIVED.clear()
+    result = asyncio.run(adapter.invoke("billing_get", {"id": "1"}))
+    assert result["invoice"]["status"] == "paid"
+    [sent] = mock_graphql_service.RECEIVED
+    assert "GetInvoice" in sent
+    assert "mutation" not in sent and "cancelInvoice" not in sent
+
+
+def test_fragments_are_sent_with_the_selected_operation():
+    document = (
+        "query GetInvoice($id: ID!) { invoice(id: $id) { ...Core } } "
+        "query Other { invoices { ...Core } } "
+        "fragment Core on Invoice { id status }"
+    )
+    adapter = _adapter(operations=[{"name": "get", "query": document, "operation_name": "GetInvoice"}])
+    mock_graphql_service.RECEIVED.clear()
+    result = asyncio.run(adapter.invoke("billing_get", {"id": "2"}))
+    assert result == {"invoice": {"id": "2", "status": "open"}}
+    [sent] = mock_graphql_service.RECEIVED
+    assert "fragment Core" in sent and "Other" not in sent
+
+
+@pytest.mark.parametrize(
+    ("config", "key"),
+    [
+        ({**_config(), "allow_write_operation": True}, "allow_write_operation"),
+        (_config(operations=[{"name": "op", "query": GET_INVOICE, "write": True}]), "write"),
+    ],
+)
+def test_unknown_config_keys_are_rejected(config, key):
+    with pytest.raises(PydanticValidationError, match=key):
+        GraphQLAdapterSettings.model_validate(config)
 
 
 def test_query_returns_plain_data():

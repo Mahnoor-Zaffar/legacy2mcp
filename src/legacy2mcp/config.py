@@ -283,6 +283,10 @@ class GraphQLOperationSettings(BaseModel):
     written by whoever owns the config -- the LLM never sends query text,
     only values for the variables the document declares."""
 
+    # A typo, or a `write:` flag someone expects to matter, is an error
+    # rather than silently ignored -- read vs write comes from the document.
+    model_config = {"extra": "forbid"}
+
     # The tool-name suffix, hence the plain-identifier rule.
     name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     query: str
@@ -300,6 +304,9 @@ class GraphQLOperationSettings(BaseModel):
 
 
 class GraphQLAdapterSettings(BaseModel):
+    # e.g. `allow_write_operation: true` (missing "s") must fail loudly.
+    model_config = {"extra": "forbid"}
+
     url: str
     auth: RestAuthConfig = Field(default_factory=NoAuthConfig)
     # Mutations are writes: none is exposed unless this is true.
