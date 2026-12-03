@@ -712,6 +712,10 @@ def test_an_empty_roles_map_logs_a_warning(tmp_path, caplog):
 
 
 async def _http_role_session(url: str, token: str):
+    """tools/list, describe_capabilities, then two probes: a tool the allow/deny
+    patterns hide from everyone, and orders_get_order with an argument that
+    fails validation, so a caller allowed to use it gets a validation error
+    and never reaches the network."""
     import httpx2
     from mcp.client.streamable_http import streamable_http_client
 
@@ -720,8 +724,12 @@ async def _http_role_session(url: str, token: str):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 listed, described = await _list_and_describe(session)
-                hidden = await session.call_tool("orders_get_internal_audit", {})
-                return listed, described, hidden.content[0].text
+                denied = await session.call_tool("orders_get_internal_audit", {})
+                probe = await session.call_tool("orders_get_order", {"order_id": "not-a-number"})
+                return listed, described, denied.content[0].text, probe.content[0].text
+
+
+ROLE_HIDDEN = "Unknown tool: 'orders_get_order'"
 
 
 @pytest.mark.asyncio
@@ -736,7 +744,7 @@ async def test_over_http_each_token_gets_its_roles_tools(tmp_path, monkeypatch):
         operator = await _http_role_session(running.url, OPERATOR_TOKEN)
         legacy = await _http_role_session(running.url, LEGACY_TOKEN)
 
-    hidden = "Unknown tool: 'orders_get_internal_audit'"
+    denied = "Unknown tool: 'orders_get_internal_audit'"
     expected = [
         "billing_list_invoices",
         "describe_capabilities",
@@ -744,12 +752,17 @@ async def test_over_http_each_token_gets_its_roles_tools(tmp_path, monkeypatch):
         "orders_list_orders",
     ]
     described = [n for n in expected if n != "describe_capabilities"]
-    assert reader == operator == (expected, described, hidden)
+    assert reader[:3] == operator[:3] == (expected, described, denied)
+    # both roles may call orders_get_order: the bad argument fails validation instead
+    for _, _, _, probe in (reader, operator):
+        assert "Unknown tool" not in probe
+        assert "failed schema validation" in probe
     # server.token_env's token has no role: nothing from "orders", "billing" unchanged
     assert legacy == (
         ["billing_list_invoices", "describe_capabilities"],
         ["billing_list_invoices"],
-        hidden,
+        denied,
+        ROLE_HIDDEN,
     )
     identities = {line["identity"] for line in _audit(tmp_path)}
     assert identities == {"http:reader", "http:operator", f"http:{LEGACY_TOKEN_LABEL}"}
@@ -765,8 +778,12 @@ async def test_over_http_an_unlisted_role_gets_nothing_from_a_roles_mapped_adapt
         operator = await _http_role_session(running.url, OPERATOR_TOKEN)
 
     assert reader[0] == ["billing_list_invoices", "describe_capabilities"]
+    assert reader[1] == ["billing_list_invoices"]
+    assert reader[3] == ROLE_HIDDEN
     assert "orders_get_order" in operator[0]
     assert "orders_get_internal_audit" in operator[0]
+    assert "Unknown tool" not in operator[3]
+    assert "failed schema validation" in operator[3]
 
 
 def test_the_yaml_shape_with_roles_loads(tmp_path):

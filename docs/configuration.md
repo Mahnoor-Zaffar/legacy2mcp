@@ -314,7 +314,7 @@ against a live SAP system. Start from
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
 | `adapters[].type` | — | `soap`, `db`, `rest`, `queue` (RabbitMQ), or `sap_rfc` |
-| `adapters[].authorization` | unset | allow/deny tool patterns (see [Authorization](#authorization)) |
+| `adapters[].authorization` | unset | allow/deny tool patterns and per-role patterns (see [Authorization](#authorization)) |
 | `authorization` | unset | caller roles (see [Authorization](#authorization)) |
 
 **SOAP adapter config:**
