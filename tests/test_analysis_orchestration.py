@@ -41,6 +41,18 @@ def test_multimodal_needs_evidence(tmp_path):
     assert run_analysis(tmp_path).multimodal == []
 
 
+def test_multimodal_skips_number_and_flag_params(tmp_path):
+    (tmp_path / "cli.py").write_text(
+        "import argparse\n\ndef init(args): ...\n\ndef upload(args): ...\n\n"
+        "sub = argparse.ArgumentParser().add_subparsers()\n"
+        "p = sub.add_parser('init')\np.add_argument('--scan-only', action='store_true')\n"
+        "p.add_argument('--scan-limit', type=int)\np.add_argument('--photo-ratio', type=float)\n"
+        "p.set_defaults(func=init)\n"
+        "p = sub.add_parser('upload')\np.add_argument('scan')\np.set_defaults(func=upload)\n")
+    (image,) = [m for m in run_analysis(tmp_path).multimodal if m.kind == "image"]
+    assert image.flows == ["cli-upload"]
+
+
 def test_roadmap_phases_partition_exposable_tools():
     a = run_analysis(FIXTURES / "flask_shop")
     phases = a.roadmap.phases

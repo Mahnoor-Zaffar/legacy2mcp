@@ -159,6 +159,9 @@ def build_orchestration(analysis: Analysis) -> Orchestration:
     return Orchestration(coordinator=coordinator, agents=agents, approvals=approvals)
 
 
+_NON_MEDIA_TYPES = {"bool", "int", "float"}
+
+
 def find_multimodal(analysis: Analysis) -> list[MultimodalOpportunity]:
     entries = {e.name + "|" + e.handler: e for e in analysis.entry_points}
     out: list[MultimodalOpportunity] = []
@@ -169,7 +172,9 @@ def find_multimodal(analysis: Analysis) -> list[MultimodalOpportunity]:
             if kind == "voice" and (flow.entry_kind != "http_route" or flow.risk != rules.READ_ONLY):
                 continue  # voice suggestions only for read-only lookups
             entry = entries.get(flow.entry_name + "|" + flow.handler)
-            texts = [flow.path or "", flow.handler.split("::")[-1]] + [p.name for p in (entry.params if entry else [])]
+            # a number or a yes/no flag can't carry an image or a document, so `--scan-only` doesn't count
+            params = [p.name for p in (entry.params if entry else []) if p.type not in _NON_MEDIA_TYPES]
+            texts = [flow.path or "", flow.handler.split("::")[-1]] + params
             texts += [r.resource for r in flow.resources]
             hits = sorted({m.group(0).lower() for t in texts for m in [pattern.search(t)] if m})
             if hits:

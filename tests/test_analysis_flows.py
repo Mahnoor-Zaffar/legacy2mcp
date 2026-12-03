@@ -167,3 +167,18 @@ def test_login_is_not_counted_as_authenticated_but_token_checks_are(tmp_path):
     flows = {f.id: f for f in run_analysis(tmp_path).flows}
     assert flows["post-login"].authenticated is None  # public by design: not flagged
     assert flows["post-api-things"].authenticated is True
+
+
+def test_argparse_params_survive_handler_resolution(tmp_path):
+    (tmp_path / "cli.py").write_text(textwrap.dedent("""
+        import argparse
+        from commands import export
+
+        sub = argparse.ArgumentParser().add_subparsers()
+        p = sub.add_parser("export")
+        p.add_argument("path")
+        p.set_defaults(func=export)
+    """))
+    (tmp_path / "commands.py").write_text("def export(args): ...\n")
+    (ep,) = run_analysis(tmp_path).entry_points
+    assert (ep.handler, [p.name for p in ep.params]) == ("commands.py::export", ["path"])
