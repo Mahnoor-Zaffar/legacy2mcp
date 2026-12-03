@@ -245,6 +245,35 @@ def test_scan_keeps_a_server_driver_over_a_sqlite_url(tmp_path):
     assert scan_repo(tmp_path).db.dialect == "postgres"
 
 
+@pytest.mark.parametrize(
+    "etl_source",
+    ['engine = create_engine("mssql+pyodbc://legacy@dsn")\n', "import pyodbc\n"],
+)
+def test_scan_flags_two_server_dialects(tmp_path, etl_source):
+    # a common legacy layout: the app on Postgres plus an ETL script reading the old system
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "db.py").write_text(MODELS_WITHOUT_DRIVER + 'engine = create_engine("postgresql://app@db/orders")\n')
+    (tmp_path / "etl").mkdir()
+    (tmp_path / "etl" / "load.py").write_text(etl_source)
+    result = scan_repo(tmp_path)
+
+    _, todos = build_config(result)
+    both = [todo for todo in todos if "the scan found" in todo]
+    assert len(both) == 1
+    assert str(Path("app") / "db.py") in both[0] and str(Path("etl") / "load.py") in both[0]
+    assert "'mssql'" in both[0] and "'postgres'" in both[0]
+    assert f"set to '{result.db.dialect}'" in both[0]
+
+
+def test_scan_does_not_flag_one_server_dialect_seen_twice(tmp_path):
+    (tmp_path / "models.py").write_text(SQLALCHEMY_MODEL)
+    (tmp_path / "db.py").write_text('engine = create_engine("postgresql+psycopg2://app@db/orders")\n')
+    (tmp_path / "seed_local.py").write_text('engine = create_engine("sqlite:///local.db")\n')
+
+    _, todos = build_config(scan_repo(tmp_path))
+    assert not any("the scan found" in todo for todo in todos)
+
+
 @pytest.mark.parametrize("url", ['os.environ["DATABASE_URL"]', "DATABASE_URL", '"mysql+pymysql://app@db/orders"'])
 def test_scan_defaults_to_postgres_for_an_unresolved_engine_url(tmp_path, url):
     (tmp_path / "models.py").write_text(MODELS_WITHOUT_DRIVER + f"engine = create_engine({url})\n")

@@ -18,6 +18,15 @@ adapters:
         type: basic
         username: "svc-account"
         password_env: "SERVICE_PASSWORD"   # value read from the environment, never the file
+      tls:
+        client_cert_env: "SERVICE_CLIENT_CERT"  # env vars contain file paths
+        client_key_env: "SERVICE_CLIENT_KEY"
+        ca_bundle_env: "SERVICE_CA_BUNDLE"      # optional; system CA store by default
+      wsse:
+        username_token:
+          username: "svc-reader"
+          password_env: "SERVICE_WSSE_PASSWORD"
+          digest: false
       allow_write_operations: false        # Create*/Update*/Delete*/… stay hidden
       include_operations: ["GetRecord", "GetRecordDetails", "SearchRecords"]
 
@@ -29,11 +38,38 @@ security:
 
 ```bash
 export SERVICE_PASSWORD=...
+export SERVICE_CLIENT_CERT=/run/secrets/client.crt
+export SERVICE_CLIENT_KEY=/run/secrets/client.key
+export SERVICE_CA_BUNDLE=/run/secrets/service-ca.pem
+export SERVICE_WSSE_PASSWORD=...
 legacy2mcp inspect --config config.yaml   # review the generated tools
 legacy2mcp run     --config config.yaml   # start the MCP server (stdio)
 ```
 
 A production-shaped template with comments lives at [`examples/soap/config.template.yaml`](../examples/soap/config.template.yaml).
+
+The SOAP adapter uses one `requests.Session` for the WSDL download and every
+SOAP call. Mutual TLS therefore covers services whose WSDL is protected by the
+same client certificate as the endpoint. `client_cert_env`, `client_key_env`,
+and the optional `ca_bundle_env` contain file paths, not PEM contents. When no
+CA bundle is configured, Requests uses the system trust store. Requests cannot
+load a password-protected client key, so the key file must be unencrypted and
+protected with restrictive filesystem permissions, or decrypted into a
+protected runtime secret before the server starts.
+
+`wsse.username_token` adds Zeep's WS-Security `UsernameToken` to outgoing SOAP
+envelopes. With `digest: false`, the envelope uses `PasswordText`; with
+`digest: true`, it sends a password digest, nonce, and timestamp. In both modes
+the source password comes only from `password_env`. A digest does not encrypt
+the message, so use TLS in either mode.
+
+This first slice does not implement XML Signature. It does not sign or encrypt
+SOAP bodies and does not verify a WS-Security signature on the response. HTTPS
+still verifies the server TLS certificate against the configured CA bundle or
+system store. Signature support, including response-signature behavior and the
+`xmlsec` extra, is intentionally deferred to the follow-up PR. If both plugins
+are supported later, their documented fixed order will be `UsernameToken`
+followed by `Signature`.
 
 ## Point it at your own database
 
@@ -323,6 +359,12 @@ against a live SAP system. Start from
 |---|---|---|
 | `adapters[].config.wsdl_url` | — | WSDL location (`http(s)://…?wsdl` or a file path) |
 | `adapters[].config.auth` | `{type: none}` | `none`, `{type: basic, username, password_env}`, or `{type: oauth2, file: "auth.json"}` |
+| `adapters[].config.tls.client_cert_env` | unset | env var containing the client certificate file path; requires `client_key_env` |
+| `adapters[].config.tls.client_key_env` | unset | env var containing the unencrypted client private-key file path |
+| `adapters[].config.tls.ca_bundle_env` | system CA store | optional env var containing a CA-bundle file path for server TLS verification |
+| `adapters[].config.wsse.username_token.username` | unset | WS-Security UsernameToken username |
+| `adapters[].config.wsse.username_token.password_env` | unset | env var containing the UsernameToken password |
+| `adapters[].config.wsse.username_token.digest` | `false` | use Zeep PasswordDigest with nonce and timestamp instead of PasswordText |
 | `adapters[].config.allow_write_operations` | `false` | expose write-like operations |
 | `adapters[].config.include_operations` | all | allowlist of operation names |
 | `adapters[].config.exclude_operations` | `[]` | denylist of operation names |

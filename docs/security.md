@@ -271,6 +271,22 @@ load -- only what's in the page's static HTML.
    Since `auth.json` contains plaintext secrets, always add it to `.gitignore`.
 5. **SOAP faults don't leak raw stack traces to the caller.** They're
    caught and re-raised as a plain error message.
+6. **Mutual TLS protects the WSDL fetch and calls.** The same Requests
+   session downloads the WSDL and invokes operations. It presents the client
+   certificate and key named by environment variables, and verifies the
+   server certificate against `ca_bundle_env` or the system trust store. The
+   private key must be unencrypted because Requests cannot load a
+   password-protected key; protect it with filesystem permissions or decrypt
+   it only into a protected runtime secret.
+7. **UsernameToken is message authentication, not encryption.** Its password
+   comes from an environment variable and is never a tool argument or audit
+   field. `digest: false` sends PasswordText inside the TLS-protected SOAP
+   envelope; `digest: true` sends Zeep's digest, nonce, and timestamp. Neither
+   mode signs or encrypts the SOAP body. Confidentiality comes from TLS.
+8. **XML Signature is not in this first slice.** The adapter does not yet
+   sign outgoing SOAP messages or verify a WS-Security signature on a
+   response. Only the HTTPS server certificate is verified. Signature and
+   response-signature modes are deferred to the follow-up `xmlsec` PR.
 
 ## The HTTP transport
 
@@ -343,10 +359,9 @@ allow/deny glob patterns, for every caller or per role (see
   consequences -- don't rely on the heuristic alone.
 - **No rate limiting.** A misbehaving or malicious caller can call a
   tool as fast as the underlying SOAP service allows.
-- **No TLS/mTLS configuration is provided for the WSDL endpoint**
-  beyond whatever `zeep`/`requests` do by default over HTTPS. If your
-  legacy system needs client certificates, you'll need to extend
-  `SoapAdapter._get_client()` yourself for now.
+- **No WS-Security XML Signature yet.** UsernameToken and mutual TLS are
+  supported, but SOAP bodies are not signed or encrypted and response XML
+  signatures are not verified. This is the planned second slice of #127.
 - **No encryption at rest for the audit log.** It's a plain JSONL
   file; arguments (which may include business data) are logged as-is.
   Point `security.audit.path` somewhere with appropriate file

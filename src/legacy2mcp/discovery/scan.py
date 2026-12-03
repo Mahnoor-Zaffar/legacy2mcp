@@ -96,6 +96,9 @@ class DbFinding:
     # Set by a repo scan: the file whose driver import or create_engine() URL
     # gave the dialect. Only a sqlite dialect uses it, for a review TODO.
     dialect_file: str | None = None
+    # Set by a repo scan: each server dialect found (driver import or URL) and
+    # the first file it came from. More than one means the scan had to pick.
+    server_dialects: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -389,6 +392,7 @@ def scan_repo(root: Path) -> ScanResult:
     db_dialect_file: str | None = None
     url_dialect: str | None = None
     url_dialect_file: str | None = None
+    server_dialects: dict[str, str] = {}
 
     for path in _iter_python_files(root):
         tree = _parse(path)
@@ -408,6 +412,9 @@ def scan_repo(root: Path) -> ScanResult:
         kept = _prefer_dialect(url_dialect, file_url_dialect)
         if kept != url_dialect:
             url_dialect, url_dialect_file = kept, file_label
+        for found in (dialect, file_url_dialect):
+            if found and found != "sqlite":
+                server_dialects.setdefault(found, file_label)
         db_tables.extend(tables)
 
     # A create_engine() URL names the database the app connects to, so it wins
@@ -421,6 +428,7 @@ def scan_repo(root: Path) -> ScanResult:
             tables=db_tables,
             needs_review=db_dialect is None,
             dialect_file=db_dialect_file,
+            server_dialects=server_dialects,
         )
 
     return result
