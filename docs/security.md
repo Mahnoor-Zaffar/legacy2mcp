@@ -100,6 +100,40 @@ What it does *not* do yet: Kafka and SQS, named exchanges, message
 properties beyond `content_type`, `message_id` and persistence, and TLS
 options beyond what an `amqps://` URL gives pika by default.
 
+## GraphQL adapter
+
+1. **The LLM never sends query text.** Each operation under `operations:`
+   stores its whole GraphQL document in config. A tool call supplies only
+   values for the variables that document declares, checked against a
+   schema built from its variable definitions (`additionalProperties:
+   false`), so a model can't add fields, run introspection, or reach an
+   operation that isn't in config.
+2. **The document is parsed, not pattern-matched.** graphql-core parses
+   each document once when the config is loaded. The operation type
+   decides read vs write: a `mutation` is a write even if nothing in the
+   config says so, and a `subscription` is rejected. A document with more
+   than one operation must name the one to run in `operation_name`, and
+   only that operation and the document's fragments are sent: anything
+   else stored beside it, such as a mutation, never reaches the server,
+   whether or not the server honours `operationName`. Unknown config keys
+   are an error, so a typo or a `write:` flag can't be silently ignored.
+3. **Mutations are hidden by default.** A mutation's tool only exists with
+   `allow_write_operations: true` on the adapter.
+4. **No free-form inputs.** Variables map from GraphQL's built-in scalars
+   (`Int` keeps its 32-bit range) and lists of them. A custom scalar must
+   be mapped to a JSON type under `scalars:`; an input object or enum
+   variable fails config validation rather than becoming an unchecked
+   `object`.
+5. **Any GraphQL error fails the call.** A response with an `errors` array
+   is an error even when it also carries partial `data`, so a half-answer
+   is never returned as a success. Error text is cut to the first few
+   messages.
+6. **Secrets stay in the environment.** `auth` is the REST adapter's block
+   (`basic` with `password_env`, `bearer` with `token_env`).
+
+What it does *not* do yet: input-object and enum variables, OAuth2,
+`init --graphql-url` (drafting operations from introspection), and
+subscriptions.
 ## SAP RFC / BAPI adapter
 
 1. **Only explicitly named function modules are reachable.** Every tool is

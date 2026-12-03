@@ -264,6 +264,11 @@ without the adapter prefix:
       denied_tool_patterns: ["peek_audit_*"]
 ```
 
+## Point it at a GraphQL API
+
+```bash
+pip install "legacy2mcp[graphql]"   # adds graphql-core
+```
 ## SAP RFC / BAPI
 
 > [!WARNING]
@@ -282,6 +287,37 @@ build, or a maintained fork can be used if it provides that API.
 ```yaml
 # config.yaml
 adapters:
+  - id: billing
+    type: graphql
+    config:
+      url: "https://billing.internal/graphql"
+      auth:
+        type: bearer
+        token_env: BILLING_API_TOKEN
+      allow_write_operations: false
+      scalars:
+        DateTime: string        # custom scalars a variable may use
+      operations:
+        - name: get_invoice
+          query: |
+            query GetInvoice($id: ID!) { invoice(id: $id) { id total status } }
+        - name: cancel_invoice  # a mutation: hidden unless allow_write_operations: true
+          query: |
+            mutation Cancel($id: ID!) { cancelInvoice(id: $id) { id status } }
+```
+
+Each operation becomes one tool, `<adapter_id>_<name>`, whose arguments are the
+document's variables. The model never sends query text:
+
+```text
+billing_get_invoice {"id": "1"}
+-> {"invoice": {"id": "1", "total": 42.5, "status": "paid"}}
+```
+
+Introspection isn't used, so this works against servers that turn it off. A
+template lives at
+[`examples/graphql/config.template.yaml`](../examples/graphql/config.template.yaml);
+see [security.md](security.md#graphql-adapter) for what is and isn't checked.
   - id: sap
     type: sap_rfc
     config:
@@ -349,6 +385,7 @@ against a live SAP system. Start from
 | `server.path` | `/mcp` | `http` only: the MCP endpoint's path |
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
+| `adapters[].type` | — | `soap`, `db`, `rest`, `queue` (RabbitMQ), or `graphql` |
 | `adapters[].type` | — | `soap`, `db`, `rest`, `queue` (RabbitMQ), or `sap_rfc` |
 | `adapters[].authorization` | unset | allow/deny tool patterns and per-role patterns (see [Authorization](#authorization)) |
 | `authorization` | unset | caller roles (see [Authorization](#authorization)) |
@@ -421,6 +458,18 @@ to use `auth` and environment variables, independently of this media type.
 | `adapters[].config.queues[].peek` | `true` | `false` drops this queue's peek tool (a peek requeues, which sets `redelivered` and counts toward a quorum queue's `delivery-limit`) |
 | `adapters[].config.queues[].fields[].name` / `.type` / `.required` / `.description` | — / `string` / `false` | the publish tool's arguments; `type` is `string`, `integer`, `number`, `boolean`, `object`, or `array` |
 
+**GraphQL adapter config:**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `adapters[].config.url` | — | the GraphQL endpoint every operation is POSTed to |
+| `adapters[].config.auth` | `{type: none}` | `none`, `{type: basic, username, password_env}`, or `{type: bearer, token_env}` |
+| `adapters[].config.allow_write_operations` | `false` | expose mutations |
+| `adapters[].config.timeout_seconds` | `15` | per-call HTTP timeout |
+| `adapters[].config.scalars` | `{}` | custom scalar name → `string`, `integer`, `number` or `boolean`; any other non-built-in variable type is a config error |
+| `adapters[].config.operations[].name` / `.description` | — | one allowlisted operation; `name` is the tool-name suffix |
+| `adapters[].config.operations[].query` | — | the full GraphQL document; its variables become the tool's arguments |
+| `adapters[].config.operations[].operation_name` | unset | which operation to run, required when `query` holds more than one; only it and the document's fragments are sent |
 **SAP RFC adapter config:**
 
 | Key | Default | Meaning |

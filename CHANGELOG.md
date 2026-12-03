@@ -27,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   A role pattern that matches no tool, a role that no caller can have, and
   an empty map log a warning at startup. A `roles` key under an adapter's
   `authorization` no longer fails to load.
+- **GraphQL adapter** (#126): a new `type: graphql` adapter. Each operation
+  listed in config stores its whole GraphQL document and becomes one tool
+  whose arguments are that document's variables, so the model never sends
+  query text. graphql-core parses each document when the config loads: a
+  `mutation` is a write and stays hidden unless `allow_write_operations:
+  true`, a `subscription` is rejected, and a document with several
+  operations must name one in `operation_name`. Variables map from GraphQL's
+  built-in scalars, lists, and custom scalars listed under `scalars:`; input
+  objects and enums fail validation instead of becoming unchecked objects.
+  A response with any `errors` is an error, even with partial `data`. Auth
+  is the REST adapter's `basic`/`bearer` block. Introspection is not needed.
+  Install with `pip install "legacy2mcp[graphql]"`. `init --graphql-url` is
+  next.
 - **Read-only SAP RFC / BAPI adapter** (#103): a new `type: sap_rfc`
   adapter exposes only explicitly allowlisted `write: false` function modules.
   Schemas are introspected from PyRFC function metadata, including closed
