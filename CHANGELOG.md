@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Read-only SAP RFC / BAPI adapter** (#103): a new `type: sap_rfc`
+  adapter exposes only explicitly allowlisted `write: false` function modules.
+  Schemas are introspected from PyRFC function metadata, including closed
+  nested structures and tables, and SAP decimals, NUMC values, dates, times,
+  and binary data keep lossless JSON representations. Credentials come from
+  named environment variables, every call uses its own connection and timeout,
+  and BAPI `RETURN` errors surface as `AdapterError`. `RFC_READ_TABLE` and all
+  writes remain unavailable. Tests use hand-written recorded metadata and a
+  fake connection, with no PyRFC package, NW RFC SDK, or SAP system required.
 - **A repo scan flags two different server databases**: an app on Postgres
   plus an ETL or migration script with `create_engine("mssql+pyodbc://...")`
   (or a driver import) for the old system used to give whichever the scan saw
@@ -52,8 +61,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   read from a variable or the environment, or one for a database without a
   dialect yet, keeps the `postgres` default and its TODO.
 
+### Changed
+
+- **`analyze` reads argparse `add_argument()` calls**: a sub-command's
+  params are now its own arguments (`config`, `log_level`, ...) with their
+  type and whether they're required, instead of the handler's `args`. This
+  includes argument groups, `parents=[...]`, and arguments added by a helper
+  function or a literal `for p in (a, b)` loop in the same file. Options on
+  the top-level parser are not repeated on every sub-command. Image and
+  document suggestions, and roadmap estimates, can change because they match
+  on param names; a `bool`, `int` or `float` param no longer counts, so a
+  flag like `--scan-only` doesn't suggest images. A sub-command whose
+  variable is also a parameter of another function or lambda is no longer
+  lost, so new entry points can appear and flow ids can change; re-export
+  selections after re-running `analyze`.
+
 ### Fixed
 
+- **OpenAPI discovery reads parameters declared on the path item**:
+  parameters listed once under a path (`/users/{userId}: parameters:`)
+  apply to every operation there, but only the operation's own list was
+  read, so `userId` was missing from the contract and the generated
+  endpoint could never fill in its path. Both `discover --openapi-file` and
+  `init --rest-url` now include them; an operation that declares the
+  same `name` and `in` again overrides the path item's.
 - **`discover --postman-file` reads string URLs without a scheme**: a
   request URL such as `{{baseUrl}}/users/:id` or `api.example.com/users`
   kept the host as the first path segment (`/{{baseUrl}}/users/{id}`), so
@@ -105,6 +136,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a string URL, `?q=` and `?debug` were dropped, while the same keys in
   `url.query` with an empty value were kept. Postman sends them in both
   cases, so both now give a `string` query param.
+- **`discover --har-file` keeps query keys sent without a value**: `?q=`
+  and `?debug` were dropped, so a flag sent on every request never became a
+  param, and a key left empty in one request was counted as missing from it
+  (`required: false`). They now count as present; like a null body value,
+  an empty value doesn't decide the field's type or its enum.
 
 ## [0.8.0] - 2026-11-30
 
