@@ -100,6 +100,45 @@ What it does *not* do yet: Kafka and SQS, named exchanges, message
 properties beyond `content_type`, `message_id` and persistence, and TLS
 options beyond what an `amqps://` URL gives pika by default.
 
+## SAP RFC / BAPI adapter
+
+1. **Only explicitly named function modules are reachable.** Every tool is
+   bound to one `functions[].name` entry. There is no generic tool that takes
+   an RFC name. A defense-in-depth blocklist refuses known arbitrary-code,
+   OS-command, generic-table-read, and transaction-helper functions even when
+   configured. That list is only a backstop: you still have to review every
+   function in the allowlist and confirm that it is safe for agent use.
+2. **The first release is read only.** Every function must declare `write`
+   explicitly. A `write: true` entry is accepted but never exposed, even if
+   `allow_write_operations: true`. Commit and rollback support is deferred
+   until it can be tested against a live SAP system. The adapter never calls
+   `BAPI_TRANSACTION_COMMIT`, so uncommitted changes from a mislabeled BAPI
+   are discarded when its per-call connection closes. A custom function
+   module that runs `COMMIT WORK` internally can still persist changes, so
+   `write: false` remains a promise made by the config author, not something
+   the adapter can verify.
+3. **Schemas come from SAP metadata.** Import, changing, export, structure,
+   and table metadata is turned into closed JSON schemas. Namespaced SAP
+   names are made MCP safe, and config is rejected when two names would
+   collide after that mapping.
+4. **Connections are isolated.** Discovery and each call use a fresh PyRFC
+   connection and close it afterward. Tool calls pass `timeout_seconds` to
+   the RFC call timeout. A connection is never shared across concurrent
+   calls.
+5. **Credentials stay out of YAML and errors.** User, password, client,
+   application host, and system number come from environment variables named
+   in config. Backend exceptions become clean `AdapterError` messages without
+   connection details.
+6. **BAPI return errors are failures.** A read BAPI that reports `A`, `E`, or
+   `X` in `RETURN` raises `AdapterError`. Warning, information, and success
+   messages remain in the result.
+
+The adapter has not yet been tested against a live SAP system. Its fixtures
+are hand written from the function metadata shapes documented by SAP's
+archived PyRFC project. PyRFC is archived and the NW RFC SDK must be installed
+separately by the user; review the dependency and generated schemas before
+using this adapter in production.
+
 ## REST adapter + `legacy2mcp init`
 
 1. **There is no live schema for a plain REST API** the way there is a
@@ -232,6 +271,22 @@ load -- only what's in the page's static HTML.
    Since `auth.json` contains plaintext secrets, always add it to `.gitignore`.
 5. **SOAP faults don't leak raw stack traces to the caller.** They're
    caught and re-raised as a plain error message.
+6. **Mutual TLS protects the WSDL fetch and calls.** The same Requests
+   session downloads the WSDL and invokes operations. It presents the client
+   certificate and key named by environment variables, and verifies the
+   server certificate against `ca_bundle_env` or the system trust store. The
+   private key must be unencrypted because Requests cannot load a
+   password-protected key; protect it with filesystem permissions or decrypt
+   it only into a protected runtime secret.
+7. **UsernameToken is message authentication, not encryption.** Its password
+   comes from an environment variable and is never a tool argument or audit
+   field. `digest: false` sends PasswordText inside the TLS-protected SOAP
+   envelope; `digest: true` sends Zeep's digest, nonce, and timestamp. Neither
+   mode signs or encrypts the SOAP body. Confidentiality comes from TLS.
+8. **XML Signature is not in this first slice.** The adapter does not yet
+   sign outgoing SOAP messages or verify a WS-Security signature on a
+   response. Only the HTTPS server certificate is verified. Signature and
+   response-signature modes are deferred to the follow-up `xmlsec` PR.
 
 ## The HTTP transport
 
@@ -263,32 +318,39 @@ call the tools, so:
 ## Tool authorization
 
 An adapter's `authorization` block can hide some of its tools with
-allow/deny glob patterns (see
+allow/deny glob patterns, for every caller or per role (see
 [configuration](configuration.md#authorization)):
 
 - **It only narrows.** Patterns are applied to the tools the adapter
   discovered, so the write gate (`allow_write_operations`), the
-  operation filters and the DB/REST `write` flags stay the ceiling. A
+  operation filters and the DB/REST/SAP `write` flags stay the ceiling. A
   pattern can never expose a write tool that the gate hid.
 - **Deny wins** over allow.
 - **A hidden tool looks like a missing one.** It is left out of
   `tools/list` and `describe_capabilities`, and calling it answers
   `Unknown tool`, word for word the error for a tool that doesn't exist,
   so a caller can't learn it is there.
-- **The caller's role is recorded, not yet used to filter.** Over stdio
-  it is `authorization.stdio_role`, over HTTP the role whose token the
-  request carried. It is resolved per request from that request, never
-  from a global. The patterns apply to every caller alike; per-role
-  patterns are planned.
+- **The caller's role picks its tools.** Over stdio the role is
+  `authorization.stdio_role`, over HTTP the role whose token the request
+  carried. It is resolved per request from that request, never from a
+  global. An adapter's `authorization.roles` map gives each role its own
+  patterns, which narrow the allow/deny patterns further: `["*"]` for a
+  role never brings back a denied tool or a write the gate hid.
+- **A role the map doesn't name is denied.** Once an adapter has a
+  `roles` map, a role it doesn't list gets none of that adapter's tools,
+  and so does a caller with no role, including one that sent
+  `server.token_env`'s token. Adapters without a `roles` map serve every
+  caller. A role or role pattern that matches nothing logs a warning at
+  startup.
 
 ## What this does NOT do (yet)
 
-- **No per-role tool access.** Roles identify callers in the audit log,
-  and every role sees the same tools. Patterns that differ by role,
-  attribute-based rules, OAuth/JWT principals and per-role rate limits
-  are [planned](roadmap.md). Over stdio, anything that can spawn the
-  server can call any tool the patterns leave; over HTTP, anything with
-  any accepted token can. Don't expose the server to untrusted callers.
+- **No attribute-based rules or external principals.** A caller's
+  access depends only on its role. Attribute-based rules, OAuth/JWT
+  principals and per-role rate limits are [planned](roadmap.md). Over
+  stdio, anything that can spawn the server has `stdio_role`; over HTTP,
+  anything with a role's token has that role. Don't expose the server to
+  untrusted callers.
 - **The write-operation filter is a name heuristic, not semantic
   analysis.** A WSDL operation named `ProcessRecord` that actually
   deletes data would not be caught by the `_looks_like_write()` check.
@@ -297,10 +359,9 @@ allow/deny glob patterns (see
   consequences -- don't rely on the heuristic alone.
 - **No rate limiting.** A misbehaving or malicious caller can call a
   tool as fast as the underlying SOAP service allows.
-- **No TLS/mTLS configuration is provided for the WSDL endpoint**
-  beyond whatever `zeep`/`requests` do by default over HTTPS. If your
-  legacy system needs client certificates, you'll need to extend
-  `SoapAdapter._get_client()` yourself for now.
+- **No WS-Security XML Signature yet.** UsernameToken and mutual TLS are
+  supported, but SOAP bodies are not signed or encrypted and response XML
+  signatures are not verified. This is the planned second slice of #127.
 - **No encryption at rest for the audit log.** It's a plain JSONL
   file; arguments (which may include business data) are logged as-is.
   Point `security.audit.path` somewhere with appropriate file
@@ -310,7 +371,7 @@ allow/deny glob patterns (see
 ## Data flow and privacy
 
 - **No telemetry.** legacy2mcp collects no usage data and phones home to nothing. Every network call it makes is one you configured it to make — verified by checking every outbound HTTP call site in the source before writing this sentence.
-- **Adapter calls go exactly where you pointed them, nowhere else.** SOAP calls go to your `wsdl_url`, DB calls go to your `dsn_env` connection, REST calls go to your `base_url`, queue calls go to the broker in your `url_env`.
+- **Adapter calls go exactly where you pointed them, nowhere else.** SOAP calls go to your `wsdl_url`, DB calls go to your `dsn_env` connection, REST calls go to your `base_url`, queue calls go to the broker in your `url_env`, and SAP calls go to the application host in the environment variable named by `ashost_env`.
 - **`legacy2mcp init`'s discovery calls are scoped to what you gave it.** The WSDL path only contacts the URL you passed. The REST path probes the usual OpenAPI/Swagger locations under that URL. `--webpage-url` crawls same-site pages from the URL you passed, bounded by `--max-pages` and `--max-depth`; `--html-file` reads the file you passed and makes no network call. `--db-dialect` connects to the DSN in the environment variable named by `--db-dsn-env` and reads only the system catalog (table and column names); it selects no rows, writes nothing, and records the variable's name, never the DSN. Both the REST and webpage paths follow HTTP redirects, so a server that redirects can send a request to another host. The GitHub/source-code path clones the repo you specify and parses it locally with `ast` — nothing from it is ever executed.
 - **The optional LLM-assist step sends only already-detected, ambiguous fragments — never your repo.** It only runs on the GitHub/source-code path of `legacy2mcp init`, only if you provide an API key, and only sends the specific route names/paths/params the static scan already flagged as ambiguous, not a dump of your source. Skip it entirely with `--scan-only`.
 - **`legacy2mcp discover` reads local files, except `--stored-procs` and `--webpage-url`.** Postman, OpenAPI, HAR, queue and `--html-file` sources never touch the network — they read a file you passed. `--stored-procs` connects to the DSN in the env var you named, the same way the `db` adapter does, only to read the procedure/function catalog. `--webpage-url` fetches the URL you passed and same-site pages linked from it, following HTTP redirects. No raw secret or sampled value is ever written into the resulting `contract.yaml` — see [docs/security.md](security.md).

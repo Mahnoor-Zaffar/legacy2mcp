@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 
 from legacy2mcp.analysis.analyzers.base import FileResult, Mount
 from legacy2mcp.analysis.analyzers.common import sql_effect
@@ -367,6 +368,47 @@ def _params(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[Param]:
     return params
 
 
+def _argparse_param(call: ast.Call) -> Param | None:
+    """One `add_argument()` call, named and typed as the handler sees it on
+    `args`. None if it stores nothing or its name isn't a literal."""
+    kwargs = {kw.arg: kw.value for kw in call.keywords if getattr(kw.value, "value", ...) is not None}  # x=None is unset
+    # "store_true", or argparse.BooleanOptionalAction -> "BooleanOptionalAction"
+    action, nargs = (_str_const(v) or (dotted(v) or "").split(".")[-1] for v in (kwargs.get("action"), kwargs.get("nargs")))
+    flags = [_str_const(a) for a in call.args]
+    if action in {"help", "version"}:
+        return None
+    if "dest" in kwargs:
+        name, positional = _str_const(kwargs["dest"]), not flags
+    elif flags and None not in flags:
+        name = next((f for f in flags if f.startswith("--")), flags[0])
+        positional = not name.startswith("-")
+        if not positional:
+            name = name.lstrip("-").replace("-", "_")
+    else:
+        name = None
+    if not name:
+        return None
+
+    if action in {"store_true", "store_false", "BooleanOptionalAction"}:
+        type_ = "bool"
+    elif action == "count":
+        type_ = "int"
+    elif action in {"store_const", "append_const"}:
+        type_ = None
+    else:
+        convert = kwargs.get("type")
+        type_ = dotted(convert) if isinstance(convert, (ast.Name, ast.Attribute)) else None  # a lambda, FileType("r"), ...
+        if convert is None:
+            type_ = "str"
+        if action in {"append", "extend"} or ("nargs" in kwargs and nargs not in {"?", "OPTIONAL"}):
+            type_ = f"list[{type_ or 'Any'}]"
+    if positional:
+        required = nargs not in {"?", "*", "...", "OPTIONAL", "ZERO_OR_MORE", "REMAINDER"}
+    else:
+        required = getattr(kwargs.get("required"), "value", False) is True
+    return Param(name=name, type=type_, required=required)
+
+
 _REQUIRE_DECORATORS = {"require_GET": {"GET"}, "require_POST": {"POST"}, "require_safe": {"GET", "HEAD"}}
 
 
@@ -422,6 +464,7 @@ class PythonAnalyzer:
         result.frameworks |= self._frameworks(imports)
 
         prefixes = self._router_prefixes(tree, imports)
+        result.mounts.extend(self._include_router_mounts(tree, source.rel, imports, prefixes))
 
         def add_function(node: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> None:
             visitor = _FunctionVisitor(imports)
@@ -511,6 +554,45 @@ class PythonAnalyzer:
                 if kw.arg in {"url_prefix", "prefix"} and _str_const(kw.value):
                     prefixes[target.id] = _str_const(kw.value) or ""
         return prefixes
+
+    @staticmethod
+    def _include_router_mounts(tree: ast.Module, rel: str, imports: _Imports, own: dict[str, str]) -> list[Mount]:
+        """FastAPI `app.include_router(router, prefix="/v1")` becomes a mount on the
+        module that defines the router, limited to that router's routes. The
+        including router's own prefix comes first."""
+        if not any(t.startswith("fastapi") for t in imports.map.values()):
+            return []
+        routers = set()  # names bound to APIRouter() in this file
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and len(node.targets) == 1:
+                ctor = imports.qualify(dotted(node.value.func) or "").split(".")[-1]
+                if ctor == "APIRouter" and isinstance(node.targets[0], ast.Name):
+                    routers.add(node.targets[0].id)
+
+        def concat(prefix: str, route: str) -> str:
+            return join_route(prefix, route) if prefix and route else prefix or route
+
+        mounts: list[Mount] = []
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "include_router"):
+                continue
+            kwargs = {kw.arg: kw.value for kw in node.keywords}
+            router = node.args[0] if node.args else kwargs.get("router")
+            prefix = _str_const(kwargs["prefix"]) if "prefix" in kwargs else ""
+            name = dotted(router) if router is not None else None
+            if prefix is None or not name or "()" in name or "[]" in name:
+                continue  # a prefix from a variable, or a router we can't name
+            prefix = concat(own.get(dotted(node.func.value) or "", ""), prefix)
+            if name in routers:  # a router in this file: chain through the router it was included on
+                mounts.append(Mount(framework="fastapi", prefix=prefix, target=imports.module_name, file=rel,
+                                    line=node.lineno, router=name, via=dotted(node.func.value)))
+            elif "." in name or name in imports.map:
+                target = imports.qualify(name)
+                mounts.append(Mount(framework="fastapi", prefix=prefix, target=target, file=rel,
+                                    line=node.lineno, router=target.rpartition(".")[2],
+                                    via=dotted(node.func.value)))
+        return mounts
 
     # -- entry points ---------------------------------------------------------
 
@@ -615,8 +697,12 @@ class PythonAnalyzer:
     def _argparse_entry_points(tree: ast.Module, rel: str, imports: _Imports) -> list[EntryPoint]:
         """argparse sub-commands: `sub.add_parser("run")` plus `.set_defaults(func=handler)`
         on it, chained or through a variable. Nested sub-commands keep their
-        full path ("cli db migrate")."""
+        full path ("cli db migrate"). Params are the sub-command's own
+        `add_argument()` calls, not the options of the parsers above it."""
         parsers: dict[str, list[str]] = {}  # variable -> command path of a sub-command parser
+        arguments: dict[str, list[Param]] = {}  # parser or argument-group variable -> its params
+        helpers: dict[tuple[str, int], list[Param]] = {}  # (function, position) -> params it adds to that argument
+        shared: list[tuple[list[Param], list[Param]]] = []  # (params, more params that also end up on it)
         groups: dict[str, list[str]] = {}  # variable -> command path an add_subparsers() hangs off
         classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
         methods = {n for c in classes for n in c.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -640,6 +726,32 @@ class PythonAnalyzer:
             if (parser := receiver(node, "add_subparsers")) is not None:
                 return parser_path(parser) or []
             return groups.get(dotted(node) or "", [])
+
+        def add(params: list[Param], param: Param) -> bool:
+            new = param.name not in {p.name for p in params}
+            if new:
+                params.append(param)
+            return new
+
+        def params_of(node: ast.AST | None) -> list[Param] | None:
+            """The list an `add_argument()` on `node` adds to."""
+            for method in ("add_argument_group", "add_mutually_exclusive_group"):
+                if (parser := receiver(node, method)) is not None:
+                    return params_of(parser)
+            if not isinstance(node, ast.Call):
+                return arguments.get(dotted(node) or "")
+            made_by = node.func.attr if isinstance(node.func, ast.Attribute) else dotted(node.func)
+            if made_by not in {"add_parser", "ArgumentParser"}:
+                return None
+            parents = next((kw.value for kw in node.keywords if kw.arg == "parents"), None)
+            params: list[Param] = []
+            shared.extend((params, known) for known in each_params(parents))
+            return params
+
+        def each_params(node: ast.AST | None) -> list[list[Param]]:
+            """The params of every parser in a literal `[a, b]` or `(a, b)`."""
+            elts = node.elts if isinstance(node, (ast.List, ast.Tuple)) else []
+            return [params for e in elts if (params := params_of(e)) is not None]
 
         def handler(target: str, line: int) -> str | None:
             """Only names that point at a real function; a loop variable or a
@@ -666,33 +778,63 @@ class PythonAnalyzer:
         # Source order matters: the usual `p = sub.add_parser("a"); p.set_defaults(...)`
         # reuses `p` for the next sub-command, so each set_defaults must see the
         # binding in force at that line, not the last one in the file.
-        scoped = (ast.Assign, ast.AnnAssign, ast.Call, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        scoped = (ast.Assign, ast.AnnAssign, ast.For, ast.Call, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
         nodes = [n for n in ast.walk(tree) if isinstance(n, scoped)]
+        variables = (parsers, groups, arguments)
+        # A helper is known by its name alone, so one defined twice is skipped.
+        functions = Counter(n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n not in methods)
+        hidden: list[tuple[int, list[tuple[dict, str, list | None]]]] = []  # (function's last line, what its own names hide)
         for node in sorted(nodes, key=lambda n: (n.lineno, n.col_offset)):
+            while hidden and node.lineno > hidden[-1][0]:
+                for known, name, value in reversed(hidden.pop()[1]):
+                    known.pop(name, None)
+                    if value is not None:
+                        known[name] = value
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 # A parameter is a new binding: `def register(sub)` must not
                 # inherit some other function's `sub`.
                 a = node.args
-                for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
-                    if arg is not None:
-                        parsers.pop(arg.arg, None)
-                        groups.pop(arg.arg, None)
+                names = [arg.arg for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if arg]
+                hidden.append((node.end_lineno, [(known, n, known.pop(n, None)) for known in variables for n in names]))
+                if not isinstance(node, ast.Lambda) and node not in methods and functions[node.name] == 1:
+                    for i, arg in enumerate([*a.posonlyargs, *a.args]):
+                        arguments[arg.arg] = helpers.setdefault((node.name, i), [])
                 continue
-            if isinstance(node, (ast.Assign, ast.AnnAssign)):
-                group = group_path(node.value) if receiver(node.value, "add_subparsers") is not None else None
-                path = parser_path(node.value) if receiver(node.value, "add_parser") is not None else None
-                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.For)):
+                value = None if isinstance(node, ast.For) else node.value
+                group = group_path(value) if receiver(value, "add_subparsers") is not None else None
+                path = parser_path(value) if receiver(value, "add_parser") is not None else None
+                params = params_of(value)
+                if isinstance(node, ast.For) and (looped := each_params(node.iter)):
+                    params = []  # for p in (run, show): p.add_argument(...)
+                    shared.extend((known, params) for known in looped)
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                unpacked = [e for t in targets if isinstance(t, (ast.Tuple, ast.List)) for e in t.elts]
+                for target in [*targets, *unpacked]:
                     key = dotted(target)
                     if not key or "[]" in key:
                         continue
-                    parsers.pop(key, None)
-                    groups.pop(key, None)
+                    old = [(known, key, known.pop(key, None)) for known in variables]
+                    if hidden and (isinstance(node, ast.For) or target in unpacked):
+                        hidden[-1][1].extend(old)  # a loop in a handler mustn't hide the parser outside it
+                    if params is not None:
+                        arguments[key] = params
                     if group is not None:
                         groups[key] = group
                     elif path:
                         parsers[key] = path
                 continue
-            if not isinstance(node, ast.Call) or (parser := receiver(node, "set_defaults")) is None:
+            if (owner := receiver(node, "add_argument")) is not None:
+                params, param = params_of(owner), _argparse_param(node)
+                if params is not None and param:
+                    add(params, param)
+                continue
+            if isinstance(node.func, ast.Name):
+                # `add_common_args(p)`: whatever that function adds to its parameter lands on `p`.
+                for i, arg in enumerate(node.args):
+                    if (params := params_of(arg)) is not None:
+                        shared.append((params, helpers.setdefault((node.func.id, i), [])))
+            if (parser := receiver(node, "set_defaults")) is None:
                 continue
             path = parser_path(parser)
             if not path:
@@ -703,9 +845,14 @@ class PythonAnalyzer:
                 target = dotted(kw.value)
                 ref = handler(target, node.lineno) if target else None
                 if ref:
+                    params = params_of(parser)
                     eps.append(EntryPoint(kind="cli_command", framework="argparse", handler=ref,
-                                          file=rel, line=node.lineno, name="cli " + " ".join(path)))
+                                          file=rel, line=node.lineno, name="cli " + " ".join(path),
+                                          params=[] if params is None else params))
                     break
+        # A helper can call another helper, so repeat until nothing new turns up.
+        while eps and any([add(params, param) for params, more in shared for param in list(more)]):
+            pass
         return eps
 
     def _django_urls(self, tree, rel, imports) -> tuple[list[EntryPoint], list[Mount]]:

@@ -232,6 +232,19 @@ def test_init_from_rest_url_uses_openapi_discovery(tmp_path, monkeypatch):
     assert rest_settings.endpoints[0].name == "get_widget"
 
 
+@pytest.mark.parametrize("count,warns", [(200, False), (201, True)])
+def test_init_warns_about_large_openapi_catalogs(tmp_path, monkeypatch, capsys, count, warns):
+    from legacy2mcp.discovery.scan import RouteFinding
+
+    routes = [RouteFinding(name=f"read_{i}", method="GET", path=f"/items/{i}", description="") for i in range(count)]
+    monkeypatch.setattr(cli.openapi, "discover", lambda url: routes)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    out_path = tmp_path / "config.yaml"
+    _cmd_init(_args(rest_url="https://example.test", out=str(out_path)))
+    assert ("Review and reduce" in capsys.readouterr().err) is warns
+    assert len(load_config(str(out_path)).adapters[0].rest_settings().endpoints) == count
+
+
 def test_init_from_contract_round_trip(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
 

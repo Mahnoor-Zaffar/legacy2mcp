@@ -167,3 +167,176 @@ def test_login_is_not_counted_as_authenticated_but_token_checks_are(tmp_path):
     flows = {f.id: f for f in run_analysis(tmp_path).flows}
     assert flows["post-login"].authenticated is None  # public by design: not flagged
     assert flows["post-api-things"].authenticated is True
+
+
+def _write(root, files):
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+
+
+def test_fastapi_include_router_prefix(tmp_path):
+    _write(tmp_path, {
+        "app/__init__.py": "",
+        "app/routers/__init__.py": "",
+        "app/routers/invoices.py": """
+            from fastapi import APIRouter
+            router = APIRouter(prefix="/invoices")
+
+            @router.get("/{invoice_id}")
+            def get_invoice(invoice_id: int): ...
+        """,
+        "app/routers/users.py": """
+            from fastapi import APIRouter
+            router = APIRouter()
+
+            @router.get("/users")
+            def list_users(): ...
+        """,
+        "app/main.py": """
+            from fastapi import APIRouter, FastAPI
+            from app.routers import invoices
+            from .routers.users import router as users_router
+
+            app = FastAPI()
+            local = APIRouter()
+
+            @local.get("/ping")
+            def ping(): ...
+
+            @app.get("/health")
+            def health(): ...
+
+            app.include_router(invoices.router, prefix="/v1")
+            app.include_router(router=users_router, prefix="/api")
+            app.include_router(local, prefix="/v2")
+        """,
+    })
+    paths = sorted(ep.name for ep in run_analysis(tmp_path).entry_points)
+    assert paths == ["GET /api/users", "GET /health", "GET /v1/invoices/{invoice_id}", "GET /v2/ping"]
+
+
+def test_fastapi_nested_include_router_prefix(tmp_path):
+    _write(tmp_path, {
+        "users.py": """
+            from fastapi import APIRouter
+            router = APIRouter(prefix="/users")
+
+            @router.get("/me")
+            def me(): ...
+        """,
+        "api.py": """
+            from fastapi import APIRouter
+            import users
+            api = APIRouter(prefix="/api")
+            api.include_router(users.router)
+
+            @api.get("/status")
+            def status(): ...
+        """,
+        "main.py": """
+            from fastapi import FastAPI
+            import api
+            import settings
+            app = FastAPI()
+            app.include_router(api.api, prefix="/v1")
+            app.include_router(api.api, prefix=settings.PREFIX)
+        """,
+    })
+    paths = sorted(ep.name for ep in run_analysis(tmp_path).entry_points)
+    assert paths == ["GET /v1/api/status", "GET /v1/api/users/me"]
+
+
+def test_fastapi_include_router_prefixes_only_that_router(tmp_path):
+    _write(tmp_path, {
+        "views.py": """
+            from fastapi import APIRouter
+            auth_router = APIRouter()
+            user_router = APIRouter()
+
+            @auth_router.post("/login")
+            def login(): ...
+
+            @user_router.get("/{user_id}")
+            def get_user(user_id: int): ...
+        """,
+        "api.py": """
+            from fastapi import FastAPI
+            from views import auth_router, user_router
+            app = FastAPI()
+            app.include_router(auth_router, prefix="/auth")
+            app.include_router(user_router, prefix="/users")
+        """,
+    })
+    paths = sorted(ep.name for ep in run_analysis(tmp_path).entry_points)
+    assert paths == ["GET /users/{user_id}", "POST /auth/login"]
+
+
+def test_fastapi_include_router_chains_within_a_file(tmp_path):
+    _write(tmp_path, {
+        "api.py": """
+            from fastapi import APIRouter
+            sub = APIRouter()
+            api = APIRouter()
+
+            @sub.get("/s")
+            def s(): ...
+
+            api.include_router(sub, prefix="/sub")
+        """,
+        "main.py": """
+            from fastapi import APIRouter, FastAPI
+            import api
+            app = FastAPI()
+            a = APIRouter()
+            b = APIRouter()
+            c = APIRouter()
+
+            @c.get("/x")
+            def x(): ...
+
+            @b.get("/y")
+            def y(): ...
+
+            b.include_router(c, prefix="/c")
+            a.include_router(b, prefix="/b")
+            app.include_router(a, prefix="/a")
+            app.include_router(api.api, prefix="/v1")
+        """,
+    })
+    paths = sorted(ep.name for ep in run_analysis(tmp_path).entry_points)
+    assert paths == ["GET /a/b/c/x", "GET /a/b/y", "GET /v1/sub/s"]
+
+
+def test_fastapi_include_router_skips_other_decorators(tmp_path):
+    _write(tmp_path, {
+        "main.py": """
+            from fastapi import APIRouter, FastAPI
+            from cachelib import cache
+            app = FastAPI()
+            router = APIRouter()
+
+            @cache.get("key")
+            @router.post("/b")
+            def b(): ...
+
+            app.include_router(router, prefix="/p")
+        """,
+    })
+    assert "POST /p/b" in [ep.name for ep in run_analysis(tmp_path).entry_points]
+
+
+def test_argparse_params_survive_handler_resolution(tmp_path):
+    (tmp_path / "cli.py").write_text(textwrap.dedent("""
+        import argparse
+        from commands import export
+
+        sub = argparse.ArgumentParser().add_subparsers()
+        p = sub.add_parser("export")
+        p.add_argument("path")
+        p.set_defaults(func=export)
+    """))
+    (tmp_path / "commands.py").write_text("def export(args): ...\n")
+    (ep,) = run_analysis(tmp_path).entry_points
+    assert (ep.handler, [p.name for p in ep.params]) == ("commands.py::export", ["path"])

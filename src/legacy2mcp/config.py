@@ -117,9 +117,66 @@ RestAuthConfig = BasicAuthConfig | BearerAuthConfig | NoAuthConfig
 AuthConfig = SoapAuthConfig
 
 
+def _resolve_file_from_env(env_name: str, purpose: str) -> str:
+    value = os.environ.get(env_name)
+    if not value:
+        raise ValueError(
+            f"Environment variable '{env_name}' is not set (required for {purpose})."
+        )
+    if not Path(value).is_file():
+        raise ValueError(
+            f"File named by environment variable '{env_name}' does not exist "
+            f"(required for {purpose})."
+        )
+    return value
+
+
+class SoapTlsSettings(BaseModel):
+    """Mutual TLS files, all referenced through environment variables."""
+
+    model_config = {"extra": "forbid"}
+
+    client_cert_env: str = Field(min_length=1)
+    client_key_env: str = Field(min_length=1)
+    ca_bundle_env: str | None = None
+
+    def resolve(self) -> tuple[tuple[str, str], bool | str]:
+        cert = _resolve_file_from_env(self.client_cert_env, "the SOAP client certificate")
+        key = _resolve_file_from_env(self.client_key_env, "the SOAP client private key")
+        verify: bool | str = True
+        if self.ca_bundle_env:
+            verify = _resolve_file_from_env(self.ca_bundle_env, "the SOAP server CA bundle")
+        return (cert, key), verify
+
+
+class SoapUsernameTokenSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    username: str = Field(min_length=1)
+    password_env: str = Field(min_length=1)
+    digest: bool = False
+
+    def resolve_password(self) -> str:
+        value = os.environ.get(self.password_env)
+        if value is None:
+            raise ValueError(
+                f"Environment variable '{self.password_env}' is not set "
+                "(required for the SOAP WS-Security UsernameToken)."
+            )
+        return value
+
+
+class SoapWsseSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    username_token: SoapUsernameTokenSettings | None = None
+
+
 class SoapAdapterSettings(BaseModel):
     wsdl_url: str
     auth: SoapAuthConfig = Field(default_factory=NoAuthConfig)
+    tls: SoapTlsSettings | None = None
+    wsse: SoapWsseSettings = Field(default_factory=SoapWsseSettings)
     include_operations: list[str] | None = None
     exclude_operations: list[str] = Field(default_factory=list)
     # Safety default: SOAP operations that look like writes (Create/Update/
@@ -348,11 +405,115 @@ class QueueAdapterSettings(BaseModel):
         return value
 
 
+class SapConnectionSettings(BaseModel):
+    """Environment-variable names for one direct SAP application-server login."""
+
+    model_config = {"extra": "forbid"}
+
+    user_env: str = Field(min_length=1)
+    password_env: str = Field(min_length=1)
+    client_env: str = Field(min_length=1)
+    ashost_env: str = Field(min_length=1)
+    sysnr_env: str = Field(min_length=1)
+    lang: str = Field(default="EN", min_length=1, max_length=2)
+
+    def resolve(self) -> dict[str, str]:
+        env_fields = {
+            "user": self.user_env,
+            "passwd": self.password_env,
+            "client": self.client_env,
+            "ashost": self.ashost_env,
+            "sysnr": self.sysnr_env,
+        }
+        resolved: dict[str, str] = {}
+        for connection_key, env_name in env_fields.items():
+            value = os.environ.get(env_name)
+            if not value:
+                raise ValueError(
+                    f"Environment variable '{env_name}' is not set "
+                    f"(required for SAP connection field '{connection_key}')."
+                )
+            resolved[connection_key] = value
+        resolved["lang"] = self.lang.upper()
+        return resolved
+
+
+def sap_tool_suffix(function_name: str) -> str:
+    """Map an SAP function name, including namespace slashes, to an MCP-safe suffix."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", function_name)
+
+
+# Defense in depth for functions that remain dangerous regardless of a
+# configured `write` label. The explicit allowlist is still the primary control.
+_SAP_BLOCKED_FUNCTIONS = frozenset(
+    {
+        "/BODS/RFC_READ_TABLE",
+        "BAPI_TRANSACTION_COMMIT",
+        "BAPI_TRANSACTION_ROLLBACK",
+        "BBP_RFC_READ_TABLE",
+        "RFC_ABAP_INSTALL_AND_RUN",
+        "RFC_GET_TABLE_ENTRIES",
+        "RFC_READ_TABLE",
+        "SXPG_CALL_SYSTEM",
+        "SXPG_COMMAND_EXECUTE",
+        "TABLE_ENTRIES_GET_VIA_RFC",
+    }
+)
+
+
+class SapFunctionSettings(BaseModel):
+    """One explicitly allowlisted RFC-enabled function module or BAPI."""
+
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(min_length=1, max_length=30)
+    description: str = ""
+    # Required rather than inferred from the name. The first SAP adapter PR
+    # accepts write entries but deliberately exposes none of them.
+    write: bool
+
+    @field_validator("name")
+    @classmethod
+    def _canonical_name(cls, name: str) -> str:
+        canonical = name.strip().upper()
+        if not canonical:
+            raise ValueError("SAP function name must not be empty.")
+        return canonical
+
+
+class SapAdapterSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    connection: SapConnectionSettings
+    functions: list[SapFunctionSettings] = Field(default_factory=list)
+    allow_write_operations: bool = False
+    timeout_seconds: float = Field(default=15.0, gt=0)
+
+    @model_validator(mode="after")
+    def _safe_distinct_functions(self) -> SapAdapterSettings:
+        seen: dict[str, str] = {}
+        for function in self.functions:
+            if function.name in _SAP_BLOCKED_FUNCTIONS:
+                raise ValueError(f"functions: '{function.name}' cannot be exposed as an MCP tool.")
+            suffix = sap_tool_suffix(function.name)
+            if suffix in seen:
+                raise ValueError(
+                    f"functions: '{seen[suffix]}' and '{function.name}' would get the same "
+                    f"tool name ('{suffix}')."
+                )
+            seen[suffix] = function.name
+        return self
+
+
 class AdapterAuthorizationConfig(BaseModel):
     """`adapters[].authorization`: glob patterns over this adapter's tool
     names, written without the `<adapter_id>_` prefix. They are applied to
     what `discover_tools()` returned, so they only ever narrow it: the
-    write gates and operation filters stay the ceiling."""
+    write gates and operation filters stay the ceiling.
+
+    `roles` maps a caller's role to the patterns that role may use. Once an
+    adapter has it, a role it doesn't list (or a caller with no role) gets
+    none of this adapter's tools."""
 
     model_config = {"extra": "forbid"}
 
@@ -360,16 +521,8 @@ class AdapterAuthorizationConfig(BaseModel):
     allowed_tool_patterns: list[str] | None = None
     # Deny wins over allow.
     denied_tool_patterns: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _no_role_patterns_yet(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "roles" in data:
-            raise ValueError(
-                "per-role tool patterns (authorization.roles on an adapter) are not supported yet; "
-                "use allowed_tool_patterns / denied_tool_patterns"
-            )
-        return data
+    # None = every caller sees what the two lists above leave; {} = nobody does.
+    roles: dict[str, list[str]] | None = None
 
     @field_validator("allowed_tool_patterns", "denied_tool_patterns")
     @classmethod
@@ -379,10 +532,23 @@ class AdapterAuthorizationConfig(BaseModel):
                 raise ValueError("a tool pattern must not be empty")
         return patterns
 
+    @field_validator("roles")
+    @classmethod
+    def _valid_role_patterns(
+        cls, roles: dict[str, list[str]] | None
+    ) -> dict[str, list[str]] | None:
+        for name, patterns in (roles or {}).items():
+            if not _ROLE_NAME.match(name):
+                raise ValueError(f"role name '{name}' may only use letters, digits, '_' and '-'")
+            for pattern in patterns:
+                if not pattern.strip():
+                    raise ValueError(f"a tool pattern for role '{name}' must not be empty")
+        return roles
+
 
 class AdapterConfig(BaseModel):
     id: str
-    type: Literal["soap", "db", "rest", "queue"]
+    type: Literal["soap", "db", "rest", "queue", "sap_rfc"]
     enabled: bool = True
     config: dict[str, Any] = Field(default_factory=dict)
     authorization: AdapterAuthorizationConfig | None = None
@@ -406,6 +572,11 @@ class AdapterConfig(BaseModel):
         if self.type != "queue":
             raise ValueError(f"Adapter '{self.id}' is type '{self.type}', not 'queue'.")
         return QueueAdapterSettings.model_validate(self.config)
+
+    def sap_rfc_settings(self) -> SapAdapterSettings:
+        if self.type != "sap_rfc":
+            raise ValueError(f"Adapter '{self.id}' is type '{self.type}', not 'sap_rfc'.")
+        return SapAdapterSettings.model_validate(self.config)
 
 
 class AuditConfig(BaseModel):

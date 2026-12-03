@@ -9,7 +9,7 @@ is a terminal recording of `legacy2mcp init` against the REST demo below.
 |------|---------------|
 | [`soap/config.calculator.yaml`](soap/config.calculator.yaml) | Minimal config against the bundled demo Calculator service (localhost) |
 | [`soap/config.calculator.docker.yaml`](soap/config.calculator.docker.yaml) | Same, but wired for `docker compose` service names |
-| [`soap/config.template.yaml`](soap/config.template.yaml) | **Production-shaped template**: a legacy SOAP service with basic auth, an explicit operation allowlist, and audit logging |
+| [`soap/config.template.yaml`](soap/config.template.yaml) | **Production-shaped template**: a legacy SOAP service with basic auth, mutual TLS, WS-Security UsernameToken, an explicit operation allowlist, and audit logging |
 | [`soap/run_mock_calculator.py`](soap/run_mock_calculator.py) | Starts the in-process demo SOAP service on `http://127.0.0.1:8123/calculator` |
 | [`soap/orders.wsdl`](soap/orders.wsdl) + [`soap/mock_orders_service.py`](soap/mock_orders_service.py) | Sample "Orders" service with read (`GetOrder`, `ListOrders`, `GetInventory`) and write (`CreateOrder`, `CancelOrder`) operations, for seeing the write-gate in action |
 | [`soap/config.orders.yaml`](soap/config.orders.yaml) | Points at the local mock Orders service above |
@@ -95,3 +95,14 @@ legacy2mcp inspect --config examples/queue/config.template.yaml
 
 The adapter never creates a queue, so declare `order-events` on the broker
 first (for example from the RabbitMQ management UI) before calling a tool.
+
+## SAP RFC / BAPI
+
+| File | What it shows |
+|------|---------------|
+| [`sap-rfc/config.template.yaml`](sap-rfc/config.template.yaml) | Read-only SAP connection settings, environment-based credentials, and an explicit BAPI allowlist |
+
+The SAP adapter needs SAP's NW RFC SDK and a user-provided module exposing the
+`pyrfc.Connection` API. It has not yet been tested against a live SAP system.
+See [the configuration guide](../docs/configuration.md#sap-rfc--bapi) before
+using the template.

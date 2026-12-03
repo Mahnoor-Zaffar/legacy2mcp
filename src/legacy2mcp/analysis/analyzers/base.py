@@ -20,6 +20,10 @@ class Mount:
     target: str  # module name (Python) or module path (JS) whose routes get the prefix
     file: str
     line: int
+    # FastAPI: only routes on this router in `target` get the prefix, and `via`
+    # is the router in `file` it was included on (its own mounts apply too).
+    router: str | None = None
+    via: str | None = None
 
 
 @dataclass

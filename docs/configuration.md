@@ -18,6 +18,15 @@ adapters:
         type: basic
         username: "svc-account"
         password_env: "SERVICE_PASSWORD"   # value read from the environment, never the file
+      tls:
+        client_cert_env: "SERVICE_CLIENT_CERT"  # env vars contain file paths
+        client_key_env: "SERVICE_CLIENT_KEY"
+        ca_bundle_env: "SERVICE_CA_BUNDLE"      # optional; system CA store by default
+      wsse:
+        username_token:
+          username: "svc-reader"
+          password_env: "SERVICE_WSSE_PASSWORD"
+          digest: false
       allow_write_operations: false        # Create*/Update*/Delete*/… stay hidden
       include_operations: ["GetRecord", "GetRecordDetails", "SearchRecords"]
 
@@ -29,11 +38,38 @@ security:
 
 ```bash
 export SERVICE_PASSWORD=...
+export SERVICE_CLIENT_CERT=/run/secrets/client.crt
+export SERVICE_CLIENT_KEY=/run/secrets/client.key
+export SERVICE_CA_BUNDLE=/run/secrets/service-ca.pem
+export SERVICE_WSSE_PASSWORD=...
 legacy2mcp inspect --config config.yaml   # review the generated tools
 legacy2mcp run     --config config.yaml   # start the MCP server (stdio)
 ```
 
 A production-shaped template with comments lives at [`examples/soap/config.template.yaml`](../examples/soap/config.template.yaml).
+
+The SOAP adapter uses one `requests.Session` for the WSDL download and every
+SOAP call. Mutual TLS therefore covers services whose WSDL is protected by the
+same client certificate as the endpoint. `client_cert_env`, `client_key_env`,
+and the optional `ca_bundle_env` contain file paths, not PEM contents. When no
+CA bundle is configured, Requests uses the system trust store. Requests cannot
+load a password-protected client key, so the key file must be unencrypted and
+protected with restrictive filesystem permissions, or decrypted into a
+protected runtime secret before the server starts.
+
+`wsse.username_token` adds Zeep's WS-Security `UsernameToken` to outgoing SOAP
+envelopes. With `digest: false`, the envelope uses `PasswordText`; with
+`digest: true`, it sends a password digest, nonce, and timestamp. In both modes
+the source password comes only from `password_env`. A digest does not encrypt
+the message, so use TLS in either mode.
+
+This first slice does not implement XML Signature. It does not sign or encrypt
+SOAP bodies and does not verify a WS-Security signature on the response. HTTPS
+still verifies the server TLS certificate against the configured CA bundle or
+system store. Signature support, including response-signature behavior and the
+`xmlsec` extra, is intentionally deferred to the follow-up PR. If both plugins
+are supported later, their documented fixed order will be `UsernameToken`
+followed by `Signature`.
 
 ## Point it at your own database
 
@@ -228,6 +264,80 @@ without the adapter prefix:
       denied_tool_patterns: ["peek_audit_*"]
 ```
 
+## SAP RFC / BAPI
+
+> [!WARNING]
+> This adapter has not yet been tested against a live SAP system. Its first
+> release supports reads only and is tested offline against hand-written
+> metadata fixtures based on SAP's archived PyRFC documentation. Validate the
+> generated tools against your system before relying on them.
+
+SAP's NW RFC SDK is proprietary and must be downloaded and installed by the
+user. The adapter also needs an importable module named `pyrfc` that exposes
+the `pyrfc.Connection` API. PyRFC itself is
+[archived upstream](https://github.com/SAP-archive/PyRFC), so legacy2mcp does
+not install or endorse a particular build. SAP's last release, an internal
+build, or a maintained fork can be used if it provides that API.
+
+```yaml
+# config.yaml
+adapters:
+  - id: sap
+    type: sap_rfc
+    config:
+      connection:
+        user_env: SAP_USER
+        password_env: SAP_PASSWORD
+        client_env: SAP_CLIENT
+        ashost_env: SAP_ASHOST
+        sysnr_env: SAP_SYSNR
+        lang: EN
+      timeout_seconds: 15
+      allow_write_operations: false
+      functions:
+        - name: BAPI_USER_GET_DETAIL
+          description: Read one user's details.
+          write: false
+        - name: BAPI_SALESORDER_CREATEFROMDAT2
+          write: true  # accepted for future use, but never exposed yet
+```
+
+```bash
+export SAP_USER=readonly_user
+export SAP_PASSWORD='...'
+export SAP_CLIENT=100
+export SAP_ASHOST=sap.example.internal
+export SAP_SYSNR=00
+
+legacy2mcp inspect --config config.yaml
+```
+
+Every read entry becomes one fixed tool. The model never supplies an RFC
+function name. Function metadata supplies the schema: `IMPORTING`, `CHANGING`
+and `TABLES` parameters are inputs, while `EXPORTING`, `CHANGING` and `TABLES`
+values are returned. Structures and table rows are closed nested objects with
+`additionalProperties: false`. Decimal and NUMC values remain strings, which
+preserves precision and leading zeroes.
+
+SAP namespace slashes are changed to underscores for the MCP tool name, so
+`/ABC/GET_X` becomes `sap__ABC_GET_X`. Config loading fails if two function
+names map to the same tool name. A defense-in-depth blocklist also rejects
+known arbitrary-code, OS-command, generic-table-read, and transaction-helper
+functions. The explicit allowlist still needs human review; the blocklist is
+only a backstop. See the [security model](security.md#sap-rfc--bapi-adapter).
+
+Discovery uses one short-lived connection for its sequential metadata lookups;
+each tool call opens a separate connection and closes it afterward.
+`timeout_seconds` is passed to PyRFC's per-call timeout option.
+Read BAPIs that report `A`, `E`, or `X` in a `RETURN` structure or table fail
+with `AdapterError`; `W`, `I`, and `S` messages stay in the returned result.
+
+Write entries are accepted so a config can record the intended allowlist, but
+this first version never exposes them, even when `allow_write_operations` is
+true. BAPI commit and rollback support is deferred until it can be validated
+against a live SAP system. Start from
+[`examples/sap-rfc/config.template.yaml`](../examples/sap-rfc/config.template.yaml).
+
 ## Configuration reference
 
 | Key | Default | Meaning |
@@ -239,8 +349,8 @@ without the adapter prefix:
 | `server.path` | `/mcp` | `http` only: the MCP endpoint's path |
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
-| `adapters[].type` | — | `soap`, `db`, `rest`, or `queue` (RabbitMQ) |
-| `adapters[].authorization` | unset | allow/deny tool patterns (see [Authorization](#authorization)) |
+| `adapters[].type` | — | `soap`, `db`, `rest`, `queue` (RabbitMQ), or `sap_rfc` |
+| `adapters[].authorization` | unset | allow/deny tool patterns and per-role patterns (see [Authorization](#authorization)) |
 | `authorization` | unset | caller roles (see [Authorization](#authorization)) |
 
 **SOAP adapter config:**
@@ -249,6 +359,12 @@ without the adapter prefix:
 |---|---|---|
 | `adapters[].config.wsdl_url` | — | WSDL location (`http(s)://…?wsdl` or a file path) |
 | `adapters[].config.auth` | `{type: none}` | `none`, `{type: basic, username, password_env}`, or `{type: oauth2, file: "auth.json"}` |
+| `adapters[].config.tls.client_cert_env` | unset | env var containing the client certificate file path; requires `client_key_env` |
+| `adapters[].config.tls.client_key_env` | unset | env var containing the unencrypted client private-key file path |
+| `adapters[].config.tls.ca_bundle_env` | system CA store | optional env var containing a CA-bundle file path for server TLS verification |
+| `adapters[].config.wsse.username_token.username` | unset | WS-Security UsernameToken username |
+| `adapters[].config.wsse.username_token.password_env` | unset | env var containing the UsernameToken password |
+| `adapters[].config.wsse.username_token.digest` | `false` | use Zeep PasswordDigest with nonce and timestamp instead of PasswordText |
 | `adapters[].config.allow_write_operations` | `false` | expose write-like operations |
 | `adapters[].config.include_operations` | all | allowlist of operation names |
 | `adapters[].config.exclude_operations` | `[]` | denylist of operation names |
@@ -305,6 +421,22 @@ to use `auth` and environment variables, independently of this media type.
 | `adapters[].config.queues[].peek` | `true` | `false` drops this queue's peek tool (a peek requeues, which sets `redelivered` and counts toward a quorum queue's `delivery-limit`) |
 | `adapters[].config.queues[].fields[].name` / `.type` / `.required` / `.description` | — / `string` / `false` | the publish tool's arguments; `type` is `string`, `integer`, `number`, `boolean`, `object`, or `array` |
 
+**SAP RFC adapter config:**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `adapters[].config.connection.user_env` | — | env var holding the SAP user |
+| `adapters[].config.connection.password_env` | — | env var holding the SAP password |
+| `adapters[].config.connection.client_env` | — | env var holding the SAP client number |
+| `adapters[].config.connection.ashost_env` | — | env var holding the application server host |
+| `adapters[].config.connection.sysnr_env` | — | env var holding the SAP system number |
+| `adapters[].config.connection.lang` | `EN` | SAP logon language |
+| `adapters[].config.timeout_seconds` | `15` | per-call RFC timeout |
+| `adapters[].config.allow_write_operations` | `false` | reserved for a later live-validated write implementation; writes are never exposed yet |
+| `adapters[].config.functions[].name` | — | one explicitly allowlisted RFC-enabled function module or BAPI |
+| `adapters[].config.functions[].description` | empty | tool description shown to MCP clients |
+| `adapters[].config.functions[].write` | required | explicit safety classification; `true` entries are hidden in this read-only release |
+
 **Security config:**
 
 | Key | Default | Meaning |
@@ -360,6 +492,9 @@ adapters:
     authorization:                  # sibling of config, so it works for every adapter type
       allowed_tool_patterns: ["select_*", "query_*"]
       denied_tool_patterns: ["query_internal_*"]
+      roles:                        # once set, a role not listed here gets none of these tools
+        reader:   ["select_*"]
+        operator: ["select_*", "query_*"]
 ```
 
 **Tool patterns.** `allowed_tool_patterns` and `denied_tool_patterns` are
@@ -369,13 +504,27 @@ written without the `<adapter_id>_` prefix: `select_*` matches
 pattern (when the list is set; an empty list allows nothing) and no denied
 pattern. Deny wins. The patterns apply to what the adapter discovered, so
 `allow_write_operations`, `include_operations` / `exclude_operations`,
-the DB/REST `write` flags and a queue's `direction` / `peek` stay the
+the DB/REST/SAP `write` flags and a queue's `direction` / `peek` stay the
 ceiling: `["*"]` never brings back a write the adapter hid, such as a
 queue's `publish_*` tool while writes are off. A hidden tool is left out of `tools/list` and
 `describe_capabilities`, and calling it answers `Unknown tool`, the same as
 a tool that doesn't exist. A pattern that matches no discovered tool logs a
-warning at startup. Per-role patterns are not supported yet, and a `roles`
-key under an adapter's `authorization` fails to load.
+warning at startup.
+
+**Per-role patterns.** An adapter's `authorization.roles` maps a role to
+the patterns that role may use, in the same glob form. They narrow what
+the allow/deny patterns left, per caller and on every request: a caller
+sees only the tools that match one of its role's patterns, in `tools/list`
+and in `describe_capabilities`, and calling any other tool of that adapter
+answers `Unknown tool`. Once an adapter has a `roles` map, a role it
+doesn't list gets none of its tools, and so does a caller with no role:
+a stdio caller when `stdio_role` is unset, and an HTTP caller that sent
+`server.token_env`'s token. An empty map (`roles: {}`) serves the adapter
+to nobody. Adapters without a `roles` map serve every caller, as before.
+A role pattern that matches none of the adapter's tools, a role that is
+neither in `authorization.roles` nor `stdio_role`, and an empty map each
+log a warning at startup, so a typo shows. `describe_capabilities` itself
+is never filtered.
 
 **Roles.** Each role's bearer token is read from its own environment
 variable. Over HTTP a request must carry one of the role tokens or
@@ -389,7 +538,8 @@ role goes into every audit line as `identity`: `"stdio:operator"`,
 
 | Key | Default | Meaning |
 |---|---|---|
-| `authorization.stdio_role` | — | the role recorded for stdio callers |
+| `authorization.stdio_role` | — | the role of stdio callers, recorded in the audit log and matched against adapters' `roles` |
 | `authorization.roles.<name>.token_env` | — | `http` only: the environment variable holding that role's bearer token |
 | `adapters[].authorization.allowed_tool_patterns` | unset (all) | globs a tool must match to be served |
 | `adapters[].authorization.denied_tool_patterns` | `[]` | globs that hide a tool; deny wins |
+| `adapters[].authorization.roles.<role>` | unset (every caller) | globs a caller with that role must match; once `roles` is set, an unlisted role gets none of the adapter's tools |

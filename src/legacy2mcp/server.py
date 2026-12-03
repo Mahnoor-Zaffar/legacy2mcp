@@ -27,9 +27,14 @@ from legacy2mcp.adapters.base import AdapterError, BaseAdapter, ToolDefinition
 from legacy2mcp.adapters.db_adapter import DbAdapter
 from legacy2mcp.adapters.queue_adapter import QueueAdapter
 from legacy2mcp.adapters.rest_adapter import RestAdapter
+from legacy2mcp.adapters.sap_rfc_adapter import SapRfcAdapter
 from legacy2mcp.adapters.soap_adapter import SoapAdapter
-from legacy2mcp.capabilities import build_describe_capabilities_entry
-from legacy2mcp.config import AdapterConfig, Legacy2McpConfig
+from legacy2mcp.capabilities import (
+    META_TOOL_NAME,
+    build_describe_capabilities_entry,
+    summarize_capabilities,
+)
+from legacy2mcp.config import LEGACY_TOKEN_LABEL, AdapterConfig, Legacy2McpConfig
 from legacy2mcp.http_auth import ROLE_STATE_KEY, BearerTokenMiddleware
 from legacy2mcp.security.audit import AuditLogger
 from legacy2mcp.security.authorization import ToolPolicy, short_tool_name
@@ -47,6 +52,8 @@ def build_adapter(adapter_config: AdapterConfig) -> BaseAdapter:
         return RestAdapter(adapter_config.id, adapter_config.rest_settings())
     if adapter_config.type == "queue":
         return QueueAdapter(adapter_config.id, adapter_config.queue_settings())
+    if adapter_config.type == "sap_rfc":
+        return SapRfcAdapter(adapter_config.id, adapter_config.sap_rfc_settings())
     raise ValueError(f"Unknown adapter type: '{adapter_config.type}'")
 
 
@@ -61,6 +68,10 @@ class Legacy2McpApp:
 
         self._adapters: dict[str, BaseAdapter] = {}
         self._tools: dict[str, tuple[BaseAdapter, ToolDefinition]] = {}
+        # Tool name -> (its adapter's policy, its short name), only for tools of
+        # an adapter with an `authorization.roles` map: these are checked
+        # against the caller's role on every request.
+        self._role_rules: dict[str, tuple[ToolPolicy, str]] = {}
 
         self._load_adapters()
         self._register_capabilities_tool()
@@ -91,6 +102,7 @@ class Legacy2McpApp:
                         f"the same tool name. Give adapters distinct ids."
                     )
                 self._tools[tool_def.name] = (adapter, tool_def)
+            self._record_role_rules(adapter_config, tool_defs)
 
             logger.info(
                 "Adapter '%s' (%s) exposed %d tool(s).",
@@ -125,22 +137,83 @@ class Legacy2McpApp:
             )
         return kept
 
-    def _caller_identity(self, ctx: Any) -> str:
-        """The audit identity of the caller behind one MCP request: `stdio:<role>`
-        from authorization.stdio_role, `http:<role>` from the token the HTTP
-        request carried (BearerTokenMiddleware put its label in the request's
-        state), or "unknown" when there is no role, as before roles existed.
-        stdio_role is used only when the server really runs over stdio, so an
-        HTTP call that somehow carries no request is never given that role."""
+    def _record_role_rules(
+        self, adapter_config: AdapterConfig, tool_defs: list[ToolDefinition]
+    ) -> None:
+        """For an adapter with an `authorization.roles` map, remembers which
+        policy each of its served tools is checked against per request, and
+        warns about a role or a role pattern that can never match, so a typo
+        shows at startup instead of as a caller who silently sees nothing."""
+        authz = adapter_config.authorization
+        if authz is None or authz.roles is None:
+            return
+        policy = ToolPolicy.from_config(authz)
+        short_names = [short_tool_name(adapter_config.id, t.name) for t in tool_defs]
+        if not authz.roles:
+            logger.warning(
+                "Adapter '%s': authorization.roles is empty, so no caller sees any of its tools.",
+                adapter_config.id,
+            )
+        for role in sorted(set(authz.roles) - self._configured_roles()):
+            logger.warning(
+                "Adapter '%s': authorization role '%s' is neither in authorization.roles nor "
+                "authorization.stdio_role, so no caller has it.",
+                adapter_config.id,
+                role,
+            )
+        for role, pattern in policy.unmatched_role_patterns(short_names):
+            logger.warning(
+                "Adapter '%s': role '%s' pattern '%s' matches none of its tools.",
+                adapter_config.id,
+                role,
+                pattern,
+            )
+        for tool_def, short in zip(tool_defs, short_names):
+            self._role_rules[tool_def.name] = (policy, short)
+
+    def _configured_roles(self) -> set[str]:
+        """Every role a caller can have: one with a token, or the stdio role."""
+        authorization = self.config.authorization
+        roles = set(authorization.roles)
+        if authorization.stdio_role:
+            roles.add(authorization.stdio_role)
+        return roles
+
+    def _caller(self, ctx: Any) -> tuple[str, str | None]:
+        """The caller behind one MCP request, as (audit identity, role).
+
+        Over stdio the role is authorization.stdio_role, logged as
+        `stdio:<role>`. Over HTTP it is the label BearerTokenMiddleware put in
+        the request's state for the token the request carried, logged as
+        `http:<label>`. server.token_env's token is logged as
+        `http:server.token_env` but has no role, so it gets nothing from an
+        adapter with an `authorization.roles` map. With no role the identity
+        is "unknown", as before roles existed. stdio_role is used only when
+        the server really runs over stdio, so an HTTP call that somehow
+        carries no request is never given that role."""
         request = getattr(ctx, "request", None)
         if request is None:
             role = self.config.authorization.stdio_role
             if role and self.config.server.transport == "stdio":
-                return f"stdio:{role}"
-            return "unknown"
+                return f"stdio:{role}", role
+            return "unknown", None
         state = getattr(request, "scope", {}).get("state") or {}
-        role = state.get(ROLE_STATE_KEY)
-        return f"http:{role}" if role else "unknown"
+        label = state.get(ROLE_STATE_KEY)
+        if not label:
+            return "unknown", None
+        return f"http:{label}", None if label == LEGACY_TOKEN_LABEL else label
+
+    def _permits(self, name: str, role: str | None) -> bool:
+        """Whether a caller with `role` may see and call the registered tool
+        `name`: always, unless its adapter has an `authorization.roles` map."""
+        rule = self._role_rules.get(name)
+        return rule is None or rule[0].permits_role(rule[1], role)
+
+    def _visible_tools(self, role: str | None) -> dict[str, tuple[BaseAdapter, ToolDefinition]]:
+        """The registered tools a caller with `role` may see and call."""
+        if not self._role_rules:
+            return self._tools
+        return {name: entry for name, entry in self._tools.items() if self._permits(name, role)}
 
     def _register_capabilities_tool(self) -> None:
         """`describe_capabilities`: always on, read-only, no side effects --
@@ -162,6 +235,7 @@ class Legacy2McpApp:
             )
 
     async def _on_list_tools(self, ctx: Any, params: Any) -> types.ListToolsResult:
+        _, role = self._caller(ctx)
         return types.ListToolsResult(
             tools=[
                 types.Tool(
@@ -169,14 +243,15 @@ class Legacy2McpApp:
                     description=tool_def.description,
                     inputSchema=tool_def.input_schema or {"type": "object"},
                 )
-                for _, tool_def in self._tools.values()
+                for _, tool_def in self._visible_tools(role).values()
             ]
         )
 
     async def _on_call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         arguments = params.arguments or {}
+        identity, role = self._caller(ctx)
         try:
-            content = await self._dispatch(params.name, arguments, identity=self._caller_identity(ctx))
+            content = await self._dispatch(params.name, arguments, identity=identity, role=role)
         except Exception as exc:
             # Tool-execution failures (bad args, adapter/transport errors)
             # are reported as an error *result*, not a JSON-RPC protocol
@@ -186,11 +261,16 @@ class Legacy2McpApp:
         return types.CallToolResult(content=content)
 
     async def _dispatch(
-        self, name: str, arguments: dict[str, Any], identity: str = "unknown"
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        identity: str = "unknown",
+        role: str | None = None,
     ) -> list[types.TextContent]:
-        # A tool hidden by authorization patterns was never registered, so it
-        # gets the same answer as a tool that doesn't exist.
-        if name not in self._tools:
+        # A tool hidden by the allow/deny patterns was never registered, and
+        # one the caller's role may not use fails _permits. Both get the same
+        # answer as a tool that doesn't exist, before anything is logged.
+        if name not in self._tools or not self._permits(name, role):
             raise ValueError(f"Unknown tool: '{name}'")
 
         adapter, tool_def = self._tools[name]
@@ -198,7 +278,11 @@ class Legacy2McpApp:
 
         try:
             validate_arguments(arguments, tool_def.input_schema, name)
-            result = await adapter.invoke(name, arguments)
+            if name == META_TOOL_NAME:
+                # Summarizes only the tools this caller's role may see.
+                result = summarize_capabilities(self._visible_tools(role))
+            else:
+                result = await adapter.invoke(name, arguments)
         except ValidationError as exc:
             self.audit.log_call_error(name, started_at, str(exc), identity=identity)
             raise ValueError(str(exc)) from exc
