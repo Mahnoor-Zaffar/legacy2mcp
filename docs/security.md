@@ -318,7 +318,7 @@ call the tools, so:
 ## Tool authorization
 
 An adapter's `authorization` block can hide some of its tools with
-allow/deny glob patterns (see
+allow/deny glob patterns, for every caller or per role (see
 [configuration](configuration.md#authorization)):
 
 - **It only narrows.** Patterns are applied to the tools the adapter
@@ -330,20 +330,27 @@ allow/deny glob patterns (see
   `tools/list` and `describe_capabilities`, and calling it answers
   `Unknown tool`, word for word the error for a tool that doesn't exist,
   so a caller can't learn it is there.
-- **The caller's role is recorded, not yet used to filter.** Over stdio
-  it is `authorization.stdio_role`, over HTTP the role whose token the
-  request carried. It is resolved per request from that request, never
-  from a global. The patterns apply to every caller alike; per-role
-  patterns are planned.
+- **The caller's role picks its tools.** Over stdio the role is
+  `authorization.stdio_role`, over HTTP the role whose token the request
+  carried. It is resolved per request from that request, never from a
+  global. An adapter's `authorization.roles` map gives each role its own
+  patterns, which narrow the allow/deny patterns further: `["*"]` for a
+  role never brings back a denied tool or a write the gate hid.
+- **A role the map doesn't name is denied.** Once an adapter has a
+  `roles` map, a role it doesn't list gets none of that adapter's tools,
+  and so does a caller with no role, including one that sent
+  `server.token_env`'s token. Adapters without a `roles` map serve every
+  caller. A role or role pattern that matches nothing logs a warning at
+  startup.
 
 ## What this does NOT do (yet)
 
-- **No per-role tool access.** Roles identify callers in the audit log,
-  and every role sees the same tools. Patterns that differ by role,
-  attribute-based rules, OAuth/JWT principals and per-role rate limits
-  are [planned](roadmap.md). Over stdio, anything that can spawn the
-  server can call any tool the patterns leave; over HTTP, anything with
-  any accepted token can. Don't expose the server to untrusted callers.
+- **No attribute-based rules or external principals.** A caller's
+  access depends only on its role. Attribute-based rules, OAuth/JWT
+  principals and per-role rate limits are [planned](roadmap.md). Over
+  stdio, anything that can spawn the server has `stdio_role`; over HTTP,
+  anything with a role's token has that role. Don't expose the server to
+  untrusted callers.
 - **The write-operation filter is a name heuristic, not semantic
   analysis.** A WSDL operation named `ProcessRecord` that actually
   deletes data would not be caught by the `_looks_like_write()` check.

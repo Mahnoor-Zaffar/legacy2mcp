@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   PasswordDigest UsernameToken whose password comes from an environment
   variable. This first slice adds no dependency; XML Signature and `xmlsec`
   remain a follow-up.
+- **Per-role tool patterns** (#17): an adapter's `authorization` block takes
+  a `roles` map from a role to the globs that role may use. It narrows what
+  the allow/deny patterns left, per caller, on every request: `tools/list`
+  and `describe_capabilities` show a caller only its role's tools, and
+  calling another of that adapter's tools answers `Unknown tool`. Once an
+  adapter has a `roles` map, a role it doesn't list gets none of its tools,
+  and so does a caller with no role, including one that sent
+  `server.token_env`'s token. Adapters without a `roles` map are unchanged.
+  A role pattern that matches no tool, a role that no caller can have, and
+  an empty map log a warning at startup. A `roles` key under an adapter's
+  `authorization` no longer fails to load.
 - **Read-only SAP RFC / BAPI adapter** (#103): a new `type: sap_rfc`
   adapter exposes only explicitly allowlisted `write: false` function modules.
   Schemas are introspected from PyRFC function metadata, including closed

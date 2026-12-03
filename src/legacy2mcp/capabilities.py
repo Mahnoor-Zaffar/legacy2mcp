@@ -7,8 +7,9 @@ Deliberately built from the live `self._tools` dict rather than a separate
 contract.yaml read at serve time -- same anti-drift posture as everything
 else here (e.g. why DB columns are introspected live rather than
 hand-maintained): whatever `legacy2mcp inspect` would show is exactly what
-`describe_capabilities` summarizes, so it can never fall out of sync with
-the tools actually being served. The richer detail it surfaces (confidence,
+`describe_capabilities` summarizes, less any tool an adapter's
+`authorization.roles` keeps from the caller's role, so it can never fall
+out of sync with the tools actually being served. The richer detail it surfaces (confidence,
 error codes, side effects) comes from `ToolDefinition.metadata`, which
 `legacy2mcp init --from-contract` folds in from the Legacy Interface
 Contract at generation time (see discovery/classify.py).
@@ -51,8 +52,11 @@ def summarize_capabilities(tools: dict[str, tuple[BaseAdapter, ToolDefinition]])
 class _CapabilitiesAdapter(BaseAdapter):
     """Not a real legacy-system connector -- just wraps a closure over the
     live tools dict so describe_capabilities flows through exactly the same
-    dispatch path (schema validation, audit logging) as every real tool,
-    without server.py needing a special case for it."""
+    dispatch path (schema validation, audit logging) as every real tool.
+    The server builds the result itself, with `summarize_capabilities` over
+    only the tools the caller's role may see (an adapter's
+    `authorization.roles`), instead of calling `invoke`, which lists every
+    registered tool."""
 
     adapter_type = "meta"
 

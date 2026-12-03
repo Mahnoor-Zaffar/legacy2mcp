@@ -350,7 +350,7 @@ against a live SAP system. Start from
 | `server.token_env` | — | `http` only: the environment variable holding the bearer token callers must send |
 | `adapters[].id` | — | prefix for this adapter's tool names |
 | `adapters[].type` | — | `soap`, `db`, `rest`, `queue` (RabbitMQ), or `sap_rfc` |
-| `adapters[].authorization` | unset | allow/deny tool patterns (see [Authorization](#authorization)) |
+| `adapters[].authorization` | unset | allow/deny tool patterns and per-role patterns (see [Authorization](#authorization)) |
 | `authorization` | unset | caller roles (see [Authorization](#authorization)) |
 
 **SOAP adapter config:**
@@ -486,6 +486,9 @@ adapters:
     authorization:                  # sibling of config, so it works for every adapter type
       allowed_tool_patterns: ["select_*", "query_*"]
       denied_tool_patterns: ["query_internal_*"]
+      roles:                        # once set, a role not listed here gets none of these tools
+        reader:   ["select_*"]
+        operator: ["select_*", "query_*"]
 ```
 
 **Tool patterns.** `allowed_tool_patterns` and `denied_tool_patterns` are
@@ -500,8 +503,22 @@ ceiling: `["*"]` never brings back a write the adapter hid, such as a
 queue's `publish_*` tool while writes are off. A hidden tool is left out of `tools/list` and
 `describe_capabilities`, and calling it answers `Unknown tool`, the same as
 a tool that doesn't exist. A pattern that matches no discovered tool logs a
-warning at startup. Per-role patterns are not supported yet, and a `roles`
-key under an adapter's `authorization` fails to load.
+warning at startup.
+
+**Per-role patterns.** An adapter's `authorization.roles` maps a role to
+the patterns that role may use, in the same glob form. They narrow what
+the allow/deny patterns left, per caller and on every request: a caller
+sees only the tools that match one of its role's patterns, in `tools/list`
+and in `describe_capabilities`, and calling any other tool of that adapter
+answers `Unknown tool`. Once an adapter has a `roles` map, a role it
+doesn't list gets none of its tools, and so does a caller with no role:
+a stdio caller when `stdio_role` is unset, and an HTTP caller that sent
+`server.token_env`'s token. An empty map (`roles: {}`) serves the adapter
+to nobody. Adapters without a `roles` map serve every caller, as before.
+A role pattern that matches none of the adapter's tools, a role that is
+neither in `authorization.roles` nor `stdio_role`, and an empty map each
+log a warning at startup, so a typo shows. `describe_capabilities` itself
+is never filtered.
 
 **Roles.** Each role's bearer token is read from its own environment
 variable. Over HTTP a request must carry one of the role tokens or
@@ -515,7 +532,8 @@ role goes into every audit line as `identity`: `"stdio:operator"`,
 
 | Key | Default | Meaning |
 |---|---|---|
-| `authorization.stdio_role` | — | the role recorded for stdio callers |
+| `authorization.stdio_role` | — | the role of stdio callers, recorded in the audit log and matched against adapters' `roles` |
 | `authorization.roles.<name>.token_env` | — | `http` only: the environment variable holding that role's bearer token |
 | `adapters[].authorization.allowed_tool_patterns` | unset (all) | globs a tool must match to be served |
 | `adapters[].authorization.denied_tool_patterns` | `[]` | globs that hide a tool; deny wins |
+| `adapters[].authorization.roles.<role>` | unset (every caller) | globs a caller with that role must match; once `roles` is set, an unlisted role gets none of the adapter's tools |
