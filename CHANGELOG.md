@@ -102,6 +102,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the generated endpoint. Both `discover --openapi-file` and
   `init --rest-url` now resolve local refs first, so the parameter is kept
   and an operation can still override it by `name` and `in`.
+- **`analyze` applies FastAPI `include_router(..., prefix=...)`**: a route on
+  a router included with a literal prefix now gets it, also through nested
+  routers and when the router lives in another module. Before, every route
+  of a router included as `app.include_router(items.router, prefix="/items")`
+  lost the prefix, so many came out as `GET /`. Only routes on that router
+  get the prefix, even when one module defines several. Flow ids for those
+  routes change; re-export selections after re-running `analyze`.
 - **OpenAPI discovery reads parameters declared on the path item**:
   parameters listed once under a path (`/users/{userId}: parameters:`)
   apply to every operation there, but only the operation's own list was
