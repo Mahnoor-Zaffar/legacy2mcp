@@ -152,7 +152,7 @@ def _apply_mounts(entry_points: list[EntryPoint], mounts: list[Mount], modules: 
             target_file = path_of.get(mount.target.rpartition(".")[0], target_file)
         parents.setdefault((target_file, mount.router), []).append((mount.prefix, mount.file, mount.via))
 
-    def prefixes_for(key: tuple[str, str | None], seen: frozenset = frozenset()) -> list[str]:
+    def prefixes_for(key: tuple[str, str | None], seen: frozenset[tuple[str, str | None]] = frozenset()) -> list[str]:
         if key not in parents or key in seen:
             return [""]
         out = []

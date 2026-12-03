@@ -588,8 +588,9 @@ class PythonAnalyzer:
                 mounts.append(Mount(framework="fastapi", prefix=prefix, target=imports.module_name, file=rel,
                                     line=node.lineno, router=name, via=dotted(node.func.value)))
             elif "." in name or name in imports.map:
-                mounts.append(Mount(framework="fastapi", prefix=prefix, target=imports.qualify(name), file=rel,
-                                    line=node.lineno, router=imports.qualify(name).rpartition(".")[2],
+                target = imports.qualify(name)
+                mounts.append(Mount(framework="fastapi", prefix=prefix, target=target, file=rel,
+                                    line=node.lineno, router=target.rpartition(".")[2],
                                     via=dotted(node.func.value)))
         return mounts
 
