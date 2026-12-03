@@ -117,6 +117,7 @@ class SoapAdapter(BaseAdapter):
         super().__init__(adapter_id, settings.model_dump())
         self.settings = settings
         self._client: zeep.Client | None = None
+        self._session: Any | None = None
         self._oauth_auth: OAuth2BearerAuth | None = None
         # tool name -> (service_name, port_name, operation_name, single_output_field)
         self._tool_index: dict[str, tuple[str, str, str, str | None]] = {}
@@ -125,25 +126,50 @@ class SoapAdapter(BaseAdapter):
         if self._client is not None:
             return self._client
 
-        session = None
-        if isinstance(self.settings.auth, BasicAuthConfig):
-            import requests
-            from requests.auth import HTTPBasicAuth
+        import requests
 
-            session = requests.Session()
-            session.auth = HTTPBasicAuth(
-                self.settings.auth.username, self.settings.auth.resolve_password()
+        session = requests.Session()
+        try:
+            if isinstance(self.settings.auth, BasicAuthConfig):
+                from requests.auth import HTTPBasicAuth
+
+                session.auth = HTTPBasicAuth(
+                    self.settings.auth.username, self.settings.auth.resolve_password()
+                )
+            elif isinstance(self.settings.auth, OAuth2AuthConfig):
+                self._oauth_auth = OAuth2BearerAuth(self.settings.auth)
+                session.auth = self._oauth_auth
+
+            if self.settings.tls is not None:
+                session.cert, session.verify = self.settings.tls.resolve()
+
+            transport = Transport(session=session, timeout=self.settings.timeout_seconds)
+            client = zeep.Client(
+                self.settings.wsdl_url,
+                transport=transport,
+                wsse=self._build_wsse(),
             )
-        elif isinstance(self.settings.auth, OAuth2AuthConfig):
-            import requests
+        except Exception:
+            session.close()
+            self._oauth_auth = None
+            raise
 
-            session = requests.Session()
-            self._oauth_auth = OAuth2BearerAuth(self.settings.auth)
-            session.auth = self._oauth_auth
-
-        transport = Transport(session=session, timeout=self.settings.timeout_seconds)
-        self._client = zeep.Client(self.settings.wsdl_url, transport=transport)
+        self._session = session
+        self._client = client
         return self._client
+
+    def _build_wsse(self) -> Any | None:
+        token = self.settings.wsse.username_token
+        if token is None:
+            return None
+
+        from zeep.wsse.username import UsernameToken
+
+        return UsernameToken(
+            token.username,
+            token.resolve_password(),
+            use_digest=token.digest,
+        )
 
     def _tool_name(self, operation_name: str) -> str:
         return f"{self.adapter_id}_{operation_name}"
@@ -278,5 +304,8 @@ class SoapAdapter(BaseAdapter):
         return serialized
 
     def close(self) -> None:
+        if self._session is not None:
+            self._session.close()
         self._client = None
+        self._session = None
         self._oauth_auth = None

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **SOAP mutual TLS and WS-Security UsernameToken** (#127): the existing
+  `soap` adapter can use environment-named client certificate, unencrypted
+  private-key, and CA-bundle paths on the same Requests session that fetches
+  the WSDL and invokes operations. It can also add a PasswordText or
+  PasswordDigest UsernameToken whose password comes from an environment
+  variable. This first slice adds no dependency; XML Signature and `xmlsec`
+  remain a follow-up.
 - **Read-only SAP RFC / BAPI adapter** (#103): a new `type: sap_rfc`
   adapter exposes only explicitly allowlisted `write: false` function modules.
   Schemas are introspected from PyRFC function metadata, including closed
