@@ -43,8 +43,9 @@ Choice [1-4]:
 REST discovery probes `/openapi.json`, `/swagger.json`, `/v1/openapi.json`,
 `/api/openapi.json`, `/api-docs`, then `/v3/api-docs` under the supplied base
 URL. JSON and YAML use the same parser; invalid documents are skipped.
-Redirects are not followed. Each download stops above 25 MiB of received,
-decompressed data, with a warning instead of an unbounded parse. For larger
+Redirects retain the HTTP client's default behavior. Each download stops
+above 25 MiB of received, decompressed data, with a warning instead of an
+unbounded parse. For larger
 documents, download and review a reduced local spec with `discover --openapi-file`.
 `init` also warns above 200 discovered operations: review and reduce the
 generated endpoint list before `inspect` or `run`, rather than exposing

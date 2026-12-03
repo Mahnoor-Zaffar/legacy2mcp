@@ -138,8 +138,8 @@ def discover(base_url: str, timeout: float = 10.0) -> list[RouteFinding]:
     for suffix in _CANDIDATE_PATHS:
         attempted.append(suffix)
         try:
-            # Don't follow redirects outside the configured base/candidate list.
-            with requests.get(f"{base}{suffix}", timeout=timeout, stream=True, allow_redirects=False) as response:
+            # Retain normal redirects; bound the final decompressed response below.
+            with requests.get(f"{base}{suffix}", timeout=timeout, stream=True) as response:
                 if response.status_code != 200:
                     continue
                 body = bytearray()

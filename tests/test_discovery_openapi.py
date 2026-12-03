@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import gzip
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -175,7 +178,7 @@ def test_discover_extra_candidates_with_json_or_yaml(monkeypatch, path, text):
     assert route.name == "metadata"
     assert route.path == "/metadata"
     assert calls[-1][0] == "https://example.test/r4" + path
-    assert all(c[1] == {"timeout": 7, "stream": True, "allow_redirects": False} for c in calls)
+    assert all(c[1] == {"timeout": 7, "stream": True} for c in calls)
     assert all(r.closed for r in responses)
 
 
@@ -207,6 +210,53 @@ def test_stream_exact_byte_limit_is_allowed(monkeypatch):
     assert response.closed
 
 
+def test_redirected_gzip_spec_is_discovered_and_decoded_bytes_are_bounded(monkeypatch):
+    document = ("openapi: 3.0.1\ninfo:\n  description: " + "x" * 10000
+                + "\npaths:\n  /metadata:\n    get:\n      operationId: metadata\n").encode()
+    compressed = gzip.compress(document)
+    visited = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            visited.append(self.path)
+            if self.path == "/r4/api-docs":
+                self.send_response(302)
+                self.send_header("Location", "/r4/api-docs/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif self.path == "/r4/api-docs/":
+                self.send_response(200)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(compressed)))
+                self.end_headers()
+                self.wfile.write(compressed)
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}/r4"
+        [route] = openapi.discover(base)
+        assert route.name == "metadata"
+        assert visited[-2:] == ["/r4/api-docs", "/r4/api-docs/"]
+        assert len(compressed) < 128 < len(document)
+        monkeypatch.setattr(openapi, "_MAX_SPEC_BYTES", 128)
+        with pytest.raises(openapi.OpenApiError, match="exceeds.*128"):
+            openapi.discover(base)
+        assert visited[-2:] == ["/r4/api-docs", "/r4/api-docs/"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 def test_stream_failure_closes_response_and_tries_next_candidate(monkeypatch):
     import requests
 
@@ -222,8 +272,7 @@ def test_failed_discovery_lists_all_bounded_candidates(monkeypatch):
 
     def get(url, **kwargs):
         calls.append(url)
-        assert kwargs["allow_redirects"] is False
-        return _StreamResponse("", status=302)
+        return _StreamResponse("", status=404)
 
     monkeypatch.setattr("requests.get", get)
     paths = ["/openapi.json", "/swagger.json", "/v1/openapi.json", "/api/openapi.json", "/api-docs", "/v3/api-docs"]
