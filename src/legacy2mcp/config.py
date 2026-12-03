@@ -441,7 +441,11 @@ class AdapterAuthorizationConfig(BaseModel):
     """`adapters[].authorization`: glob patterns over this adapter's tool
     names, written without the `<adapter_id>_` prefix. They are applied to
     what `discover_tools()` returned, so they only ever narrow it: the
-    write gates and operation filters stay the ceiling."""
+    write gates and operation filters stay the ceiling.
+
+    `roles` maps a caller's role to the patterns that role may use. Once an
+    adapter has it, a role it doesn't list (or a caller with no role) gets
+    none of this adapter's tools."""
 
     model_config = {"extra": "forbid"}
 
@@ -449,16 +453,8 @@ class AdapterAuthorizationConfig(BaseModel):
     allowed_tool_patterns: list[str] | None = None
     # Deny wins over allow.
     denied_tool_patterns: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _no_role_patterns_yet(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "roles" in data:
-            raise ValueError(
-                "per-role tool patterns (authorization.roles on an adapter) are not supported yet; "
-                "use allowed_tool_patterns / denied_tool_patterns"
-            )
-        return data
+    # None = every caller sees what the two lists above leave; {} = nobody does.
+    roles: dict[str, list[str]] | None = None
 
     @field_validator("allowed_tool_patterns", "denied_tool_patterns")
     @classmethod
@@ -467,6 +463,19 @@ class AdapterAuthorizationConfig(BaseModel):
             if not pattern.strip():
                 raise ValueError("a tool pattern must not be empty")
         return patterns
+
+    @field_validator("roles")
+    @classmethod
+    def _valid_role_patterns(
+        cls, roles: dict[str, list[str]] | None
+    ) -> dict[str, list[str]] | None:
+        for name, patterns in (roles or {}).items():
+            if not _ROLE_NAME.match(name):
+                raise ValueError(f"role name '{name}' may only use letters, digits, '_' and '-'")
+            for pattern in patterns:
+                if not pattern.strip():
+                    raise ValueError(f"a tool pattern for role '{name}' must not be empty")
+        return roles
 
 
 class AdapterConfig(BaseModel):

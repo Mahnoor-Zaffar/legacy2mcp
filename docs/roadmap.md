@@ -42,7 +42,9 @@
     stays the ceiling; a hidden tool answers `Unknown tool`.
   - ✅ Caller roles: `authorization.stdio_role` over stdio, one bearer
     token per role over HTTP, and the role in every audit line.
-  - Per-role tool patterns. (planned, next)
+  - ✅ Per-role tool patterns (`adapters[].authorization.roles`), checked
+    against the caller's role on every request; a role an adapter's map
+    doesn't list gets none of its tools.
   - Attribute-based rules, OAuth/JWT principals, per-role rate limits.
     (planned)
 - OAuth2 auth for SOAP endpoints (basic auth only today). (planned)

@@ -1,7 +1,8 @@
 """
-Issue #17, first part: per-adapter allow/deny tool patterns, the caller's
-role (authorization.stdio_role over stdio, a per-role bearer token over
-HTTP), and that role in every audit line.
+Issue #17: per-adapter allow/deny tool patterns, the caller's role
+(authorization.stdio_role over stdio, a per-role bearer token over HTTP),
+that role in every audit line, and per-role tool patterns
+(adapters[].authorization.roles) checked against it on every request.
 
 The REST adapter is used because its tools come from config alone, so no
 service has to be running; every call below goes to describe_capabilities
@@ -323,7 +324,7 @@ async def test_over_http_each_token_resolves_its_own_role(tmp_path, monkeypatch)
     identities = [line["identity"] for line in _audit(tmp_path)]
     # describe_capabilities (start, success) then the hidden tool (unknown: no audit line)
     assert identities == ["http:reader"] * 2 + ["http:operator"] * 2 + [f"http:{LEGACY_TOKEN_LABEL}"] * 2
-    # static patterns apply to every role alike; per-role patterns are a later change
+    # static patterns apply to every role alike when the adapter has no roles map
     assert reader_tools == operator_tools == legacy_tools == [
         "describe_capabilities",
         "orders_get_order",
@@ -398,9 +399,14 @@ def test_the_middleware_refuses_an_empty_token():
 # --- config -----------------------------------------------------------------
 
 
-def test_per_role_patterns_on_an_adapter_are_refused_for_now():
-    with pytest.raises(ValidationError, match="per-role tool patterns"):
-        _adapter({"roles": {"reader": ["get_*"]}})
+def test_per_role_patterns_on_an_adapter_are_checked():
+    assert _adapter({"roles": {"reader": ["get_*"]}}).authorization.roles == {"reader": ["get_*"]}
+    assert _adapter({"roles": {}}).authorization.roles == {}
+    assert _adapter({"denied_tool_patterns": ["x"]}).authorization.roles is None
+    with pytest.raises(ValidationError, match="may only use letters"):
+        _adapter({"roles": {"read er": ["get_*"]}})
+    with pytest.raises(ValidationError, match="for role 'reader' must not be empty"):
+        _adapter({"roles": {"reader": [""]}})
 
 
 def test_a_misspelled_authorization_key_is_refused():
@@ -495,3 +501,286 @@ def test_run_refuses_http_when_a_role_token_is_unset(tmp_path, monkeypatch, caps
 
     assert excinfo.value.code == 1
     assert "'L2M_UNSET_ROLE_TOKEN' is not set" in capsys.readouterr().err
+
+
+# --- per-role patterns ------------------------------------------------------
+
+ROLE_PATTERNS = {"reader": ["get_*", "list_*"], "auditor": ["get_internal_*"]}
+
+
+def _billing() -> AdapterConfig:
+    """A second adapter with no roles map: every caller keeps seeing it."""
+    return AdapterConfig(
+        id="billing",
+        type="rest",
+        config={
+            "base_url": "http://127.0.0.1:9",
+            "endpoints": [{"name": "list_invoices", "method": "GET", "path": "/invoices"}],
+        },
+    )
+
+
+def _stdio_app(tmp_path, stdio_role, authz=None, **server) -> Legacy2McpApp:
+    adapters = [_adapter(authz or {"roles": ROLE_PATTERNS}), _billing()]
+    authorization = AuthorizationConfig(stdio_role=stdio_role) if stdio_role else None
+    server_config = ServerConfig(name="test-authz-roles", **server)
+    return Legacy2McpApp(
+        _config(tmp_path, adapters, server=server_config, authorization=authorization)
+    )
+
+
+async def _list_and_describe(session):
+    listed = await session.list_tools()
+    caps = await session.call_tool("describe_capabilities", {})
+    described = sorted(t["name"] for t in json.loads(caps.content[0].text)["tools"])
+    return sorted(t.name for t in listed.tools), described
+
+
+def test_the_policy_checks_the_role_only_when_a_roles_map_exists():
+    policy = ToolPolicy(allowed=None, denied=(), roles={"reader": ("get_*",), "nobody": ()})
+    assert policy.permits_role("get_order", "reader")
+    assert not policy.permits_role("list_orders", "reader")
+    # an unlisted role, a listed role with no patterns, and no role at all get nothing
+    assert not policy.permits_role("get_order", "operator")
+    assert not policy.permits_role("get_order", "nobody")
+    assert not policy.permits_role("get_order", None)
+    # no roles map: every caller passes this step
+    assert ToolPolicy(allowed=None, denied=()).permits_role("get_order", None)
+    assert not ToolPolicy(allowed=None, denied=(), roles={}).permits_role("get_order", "reader")
+
+
+@pytest.mark.asyncio
+async def test_a_listed_role_sees_only_its_patterns_tools(tmp_path):
+    app = _stdio_app(tmp_path, "reader")
+    try:
+        listed, described = await _stdio_session(app, _list_and_describe)
+    finally:
+        app.close()
+
+    assert listed == [
+        "billing_list_invoices",
+        "describe_capabilities",
+        "orders_get_internal_audit",
+        "orders_get_order",
+        "orders_list_orders",
+    ]
+    assert described == [n for n in listed if n != "describe_capabilities"]
+
+
+@pytest.mark.asyncio
+async def test_each_role_sees_its_own_patterns(tmp_path):
+    app = _stdio_app(tmp_path, "auditor")
+    try:
+        listed, described = await _stdio_session(app, _list_and_describe)
+    finally:
+        app.close()
+
+    assert listed == ["billing_list_invoices", "describe_capabilities", "orders_get_internal_audit"]
+    assert described == ["billing_list_invoices", "orders_get_internal_audit"]
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_role_sees_none_of_that_adapters_tools(tmp_path):
+    app = _stdio_app(tmp_path, "operator")
+    try:
+        listed, described = await _stdio_session(app, _list_and_describe)
+    finally:
+        app.close()
+
+    # nothing from "orders" (it has a roles map without "operator"); "billing" is unchanged
+    assert listed == ["billing_list_invoices", "describe_capabilities"]
+    assert described == ["billing_list_invoices"]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_with_no_role_sees_none_of_a_roles_mapped_adapters_tools(tmp_path):
+    no_role = _stdio_app(tmp_path, None)
+    # an HTTP server never gives a requestless call the stdio role either
+    requestless = _stdio_app(tmp_path, "reader", transport="http")
+    try:
+        no_role_listed, _ = await _stdio_session(no_role, _list_and_describe)
+        requestless_listed, _ = await _stdio_session(requestless, _list_and_describe)
+    finally:
+        no_role.close()
+        requestless.close()
+
+    assert (
+        no_role_listed == requestless_listed == ["billing_list_invoices", "describe_capabilities"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_tool_answers_unknown_tool_and_leaves_no_audit_line(tmp_path):
+    app = _stdio_app(tmp_path, "auditor")
+
+    async def body(session):
+        hidden = await session.call_tool("orders_get_order", {"order_id": 1})
+        missing = await session.call_tool("orders_no_such_tool", {})
+        return hidden, missing
+
+    try:
+        hidden, missing = await _stdio_session(app, body)
+        # a direct _dispatch with the role is refused the same way
+        with pytest.raises(ValueError, match=r"^Unknown tool: 'orders_list_orders'$"):
+            await app._dispatch("orders_list_orders", {}, identity="stdio:auditor", role="auditor")
+    finally:
+        app.close()
+
+    assert hidden.is_error is True
+    assert hidden.content[0].text == "Unknown tool: 'orders_get_order'"
+    assert missing.content[0].text == "Unknown tool: 'orders_no_such_tool'"
+    # word for word the same shape, and neither call reached the audit log
+    assert _audit(tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_the_stdio_role_reaches_the_tool_and_the_audit_line(tmp_path):
+    app = _stdio_app(tmp_path, "reader")
+
+    async def body(session):
+        # a validation error, so no request leaves for the (absent) REST service
+        return await session.call_tool("orders_get_order", {"order_id": "not-a-number"})
+
+    try:
+        result = await _stdio_session(app, body)
+    finally:
+        app.close()
+
+    assert result.is_error is True
+    assert "Unknown tool" not in result.content[0].text
+    lines = _audit(tmp_path)
+    assert [line["event"] for line in lines] == ["tool_call_start", "tool_call_error"]
+    assert {line["identity"] for line in lines} == {"stdio:reader"}
+
+
+def test_role_patterns_only_narrow_the_static_patterns_and_the_write_gate(tmp_path):
+    authz = {"denied_tool_patterns": ["get_internal_*"], "roles": {"reader": ["*"]}}
+    app = _stdio_app(tmp_path, "reader", authz=authz)
+    try:
+        visible = set(app._visible_tools("reader"))
+    finally:
+        app.close()
+
+    # "*" brings back neither the denied tool nor create_order, a write with writes off
+    assert visible == {
+        "billing_list_invoices",
+        "describe_capabilities",
+        "orders_get_order",
+        "orders_list_orders",
+    }
+
+
+def test_adapters_without_a_roles_map_are_unchanged(tmp_path):
+    app = _stdio_app(tmp_path, "reader", authz={"denied_tool_patterns": ["get_internal_*"]})
+    try:
+        assert app._role_rules == {}
+        assert app._visible_tools(None) is app._tools
+        assert set(app._visible_tools("anyone")) == {
+            "billing_list_invoices",
+            "describe_capabilities",
+            "orders_get_order",
+            "orders_list_orders",
+        }
+    finally:
+        app.close()
+
+
+def test_a_role_or_role_pattern_that_matches_nothing_logs_a_warning(tmp_path, caplog):
+    authz = {"roles": {"reader": ["get_*", "selcet_*"], "raeder": ["list_*"]}}
+    with caplog.at_level(logging.WARNING, logger="legacy2mcp.server"):
+        _stdio_app(tmp_path, "reader", authz=authz).close()
+
+    assert "role 'reader' pattern 'selcet_*' matches none of its tools" in caplog.text
+    assert "authorization role 'raeder' is neither in authorization.roles" in caplog.text
+    assert "'get_*'" not in caplog.text
+    assert "'list_*'" not in caplog.text
+    assert "role 'reader' is neither" not in caplog.text
+
+
+def test_an_empty_roles_map_logs_a_warning(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger="legacy2mcp.server"):
+        app = _stdio_app(tmp_path, "reader", authz={"roles": {}})
+    try:
+        assert set(app._visible_tools("reader")) == {
+            "billing_list_invoices",
+            "describe_capabilities",
+        }
+    finally:
+        app.close()
+
+    assert "authorization.roles is empty, so no caller sees any of its tools" in caplog.text
+
+
+async def _http_role_session(url: str, token: str):
+    import httpx2
+    from mcp.client.streamable_http import streamable_http_client
+
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=10) as http:
+        async with streamable_http_client(url, http_client=http) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                listed, described = await _list_and_describe(session)
+                hidden = await session.call_tool("orders_get_internal_audit", {})
+                return listed, described, hidden.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_over_http_each_token_gets_its_roles_tools(tmp_path, monkeypatch):
+    authz = {
+        "roles": {"reader": ["get_*", "list_*"], "operator": ["*"]},
+        "denied_tool_patterns": ["get_internal_*"],
+    }
+    adapters = [_adapter(authz), _billing()]
+    with _Running(_http_app(tmp_path, monkeypatch, adapters=adapters)) as running:
+        reader = await _http_role_session(running.url, READER_TOKEN)
+        operator = await _http_role_session(running.url, OPERATOR_TOKEN)
+        legacy = await _http_role_session(running.url, LEGACY_TOKEN)
+
+    hidden = "Unknown tool: 'orders_get_internal_audit'"
+    expected = [
+        "billing_list_invoices",
+        "describe_capabilities",
+        "orders_get_order",
+        "orders_list_orders",
+    ]
+    described = [n for n in expected if n != "describe_capabilities"]
+    assert reader == operator == (expected, described, hidden)
+    # server.token_env's token has no role: nothing from "orders", "billing" unchanged
+    assert legacy == (
+        ["billing_list_invoices", "describe_capabilities"],
+        ["billing_list_invoices"],
+        hidden,
+    )
+    identities = {line["identity"] for line in _audit(tmp_path)}
+    assert identities == {"http:reader", "http:operator", f"http:{LEGACY_TOKEN_LABEL}"}
+
+
+@pytest.mark.asyncio
+async def test_over_http_an_unlisted_role_gets_nothing_from_a_roles_mapped_adapter(
+    tmp_path, monkeypatch
+):
+    adapters = [_adapter({"roles": {"operator": ["*"]}}), _billing()]
+    with _Running(_http_app(tmp_path, monkeypatch, legacy=False, adapters=adapters)) as running:
+        reader = await _http_role_session(running.url, READER_TOKEN)
+        operator = await _http_role_session(running.url, OPERATOR_TOKEN)
+
+    assert reader[0] == ["billing_list_invoices", "describe_capabilities"]
+    assert "orders_get_order" in operator[0]
+    assert "orders_get_internal_audit" in operator[0]
+
+
+def test_the_yaml_shape_with_roles_loads(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "authorization:\n  stdio_role: reader\n"
+        "adapters:\n  - id: orders\n    type: rest\n    config: {base_url: 'http://127.0.0.1:9'}\n"
+        "    authorization:\n      roles:\n        reader: ['select_*']\n"
+        "        operator: ['select_*', 'insert_*']\n",
+        encoding="utf-8",
+    )
+    config = load_config(str(path))
+
+    assert config.adapters[0].authorization.roles == {
+        "reader": ["select_*"],
+        "operator": ["select_*", "insert_*"],
+    }
