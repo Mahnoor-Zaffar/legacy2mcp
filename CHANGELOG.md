@@ -9,13 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **SOAP WS-Security XML Signature** (#127): the SOAP adapter can sign each
+  request Body and Timestamp with RSA-SHA256/SHA-256 and verify responses
+  against a separate service certificate. Signing material is referenced only
+  through environment variables, `xmlsec` is a lazy optional extra, and
+  PasswordText now refuses plain-HTTP WSDL and service URLs.
 - **SOAP mutual TLS and WS-Security UsernameToken** (#127): the existing
   `soap` adapter can use environment-named client certificate, unencrypted
   private-key, and CA-bundle paths on the same Requests session that fetches
   the WSDL and invokes operations. It can also add a PasswordText or
   PasswordDigest UsernameToken whose password comes from an environment
-  variable. This first slice adds no dependency; XML Signature and `xmlsec`
-  remain a follow-up.
+  variable. This first slice adds no dependency.
 - **Per-role tool patterns** (#17): an adapter's `authorization` block takes
   a `roles` map from a role to the globs that role may use. It narrows what
   the allow/deny patterns left, per caller, on every request: `tools/list`

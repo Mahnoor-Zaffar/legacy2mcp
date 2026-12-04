@@ -173,10 +173,54 @@ class SoapUsernameTokenSettings(BaseModel):
         return value
 
 
+class SoapSignatureSettings(BaseModel):
+    """WS-Security XML Signature files referenced through environment variables."""
+
+    model_config = {"extra": "forbid"}
+
+    key_env: str = Field(min_length=1)
+    cert_env: str = Field(min_length=1)
+    key_password_env: str | None = None
+    verify_response_signature: bool = True
+    response_cert_env: str | None = None
+    timestamp_ttl_seconds: int = Field(default=300, gt=0)
+
+    @model_validator(mode="after")
+    def require_response_certificate(self) -> SoapSignatureSettings:
+        if self.verify_response_signature and not self.response_cert_env:
+            raise ValueError(
+                "SOAP WS-Security response signature verification requires "
+                "'response_cert_env'."
+            )
+        return self
+
+    def resolve(self) -> tuple[str, str, str | None, str | None]:
+        key = _resolve_file_from_env(self.key_env, "the SOAP WS-Security signing key")
+        cert = _resolve_file_from_env(
+            self.cert_env, "the SOAP WS-Security signing certificate"
+        )
+        password: str | None = None
+        if self.key_password_env:
+            password = os.environ.get(self.key_password_env)
+            if password is None:
+                raise ValueError(
+                    f"Environment variable '{self.key_password_env}' is not set "
+                    "(required for the SOAP WS-Security signing key password)."
+                )
+        response_cert: str | None = None
+        if self.response_cert_env:
+            response_cert = _resolve_file_from_env(
+                self.response_cert_env,
+                "the SOAP WS-Security service response certificate",
+            )
+        return key, cert, password, response_cert
+
+
 class SoapWsseSettings(BaseModel):
     model_config = {"extra": "forbid"}
 
     username_token: SoapUsernameTokenSettings | None = None
+    signature: SoapSignatureSettings | None = None
 
 
 class SoapAdapterSettings(BaseModel):

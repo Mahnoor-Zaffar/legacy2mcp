@@ -27,6 +27,13 @@ adapters:
           username: "svc-reader"
           password_env: "SERVICE_WSSE_PASSWORD"
           digest: false
+        signature:
+          key_env: "SERVICE_WSSE_SIGNING_KEY"       # env vars contain file paths
+          cert_env: "SERVICE_WSSE_SIGNING_CERT"
+          key_password_env: "SERVICE_WSSE_KEY_PASSWORD" # optional
+          verify_response_signature: true
+          response_cert_env: "SERVICE_WSSE_SERVICE_CERT"
+          timestamp_ttl_seconds: 300
       allow_write_operations: false        # Create*/Update*/Delete*/… stay hidden
       include_operations: ["GetRecord", "GetRecordDetails", "SearchRecords"]
 
@@ -42,6 +49,10 @@ export SERVICE_CLIENT_CERT=/run/secrets/client.crt
 export SERVICE_CLIENT_KEY=/run/secrets/client.key
 export SERVICE_CA_BUNDLE=/run/secrets/service-ca.pem
 export SERVICE_WSSE_PASSWORD=...
+export SERVICE_WSSE_SIGNING_KEY=/run/secrets/wsse-client.key
+export SERVICE_WSSE_SIGNING_CERT=/run/secrets/wsse-client.crt
+export SERVICE_WSSE_KEY_PASSWORD=...  # only for an encrypted signing key
+export SERVICE_WSSE_SERVICE_CERT=/run/secrets/wsse-service.crt
 legacy2mcp inspect --config config.yaml   # review the generated tools
 legacy2mcp run     --config config.yaml   # start the MCP server (stdio)
 ```
@@ -61,15 +72,52 @@ protected runtime secret before the server starts.
 envelopes. With `digest: false`, the envelope uses `PasswordText`; with
 `digest: true`, it sends a password digest, nonce, and timestamp. In both modes
 the source password comes only from `password_env`. A digest does not encrypt
-the message, so use TLS in either mode.
+the message, so use TLS in either mode. PasswordText is refused when the WSDL
+URL or a SOAP service address uses plain HTTP. A local WSDL is allowed when its
+service addresses use HTTPS. HTTPS-to-HTTP redirects are also refused before
+Requests follows them, so a PasswordText envelope is never sent on the
+downgraded connection.
 
-This first slice does not implement XML Signature. It does not sign or encrypt
-SOAP bodies and does not verify a WS-Security signature on the response. HTTPS
-still verifies the server TLS certificate against the configured CA bundle or
-system store. Signature support, including response-signature behavior and the
-`xmlsec` extra, is intentionally deferred to the follow-up PR. If both plugins
-are supported later, their documented fixed order will be `UsernameToken`
-followed by `Signature`.
+Install the optional dependency before enabling XML Signature:
+
+```bash
+pip install "legacy2mcp[wsse]"
+```
+
+The extra installs `xmlsec>=1.3,<2` and keeps Zeep on 4.x because response
+verification uses Zeep 4.x signature internals. Some platforms need the
+`libxmlsec1` development library and `pkg-config`; see the
+[python-xmlsec installation guide](https://github.com/xmlsec/python-xmlsec#install).
+If `lxml` and `xmlsec` are built from source, build both against the same
+`libxml2` version.
+
+`wsse.signature` signs each outgoing SOAP Body and a fresh `wsu:Timestamp`
+with RSA-SHA256 and SHA-256. The signing key, client certificate, optional key
+password, and service response certificate all come from environment
+variables. The UsernameToken itself is not covered by the signature in this
+slice. When both plugins are configured, their fixed application order is
+`UsernameToken`, then `Signature`.
+
+Response verification is enabled by default. In that mode,
+`response_cert_env` is required and must name the service certificate used to
+verify the peer's signature. An unsigned response, a changed response, or a
+response signed by the client key fails the call. Verification also requires
+the signature to reference the unique SOAP Body that Zeep will deserialize,
+and requires RSA-SHA256, SHA-256 digests, and exclusive canonicalization.
+Empty HTTP 201/202 acknowledgements are rejected because they contain no
+signature. Set
+`verify_response_signature: false` only for a service that does not sign its
+responses; this explicitly accepts responses without WS-Security
+authentication. XML Signature authenticates content but does not encrypt it.
+The service certificate is used as a pinned verification certificate, not as
+a CA bundle: this mode does not perform certificate-chain or revocation
+checking, and Zeep does not enforce response Timestamp freshness. Protect and
+rotate that certificate as deployment configuration. Confidentiality and
+HTTPS server identity still come from TLS.
+
+When any WS-Security plugin is configured, non-SOAP WSDL bindings are not
+exposed because Zeep's HTTP bindings bypass WS-Security. Calls are dispatched
+through the exact SOAP service and port recorded during tool discovery.
 
 ## Point it at your own database
 
@@ -417,6 +465,12 @@ against a live SAP system. Start from
 | `adapters[].config.wsse.username_token.username` | unset | WS-Security UsernameToken username |
 | `adapters[].config.wsse.username_token.password_env` | unset | env var containing the UsernameToken password |
 | `adapters[].config.wsse.username_token.digest` | `false` | use Zeep PasswordDigest with nonce and timestamp instead of PasswordText |
+| `adapters[].config.wsse.signature.key_env` | unset | env var containing the XML signing private-key file path |
+| `adapters[].config.wsse.signature.cert_env` | unset | env var containing the XML signing certificate file path |
+| `adapters[].config.wsse.signature.key_password_env` | unset | optional env var containing the signing-key password |
+| `adapters[].config.wsse.signature.verify_response_signature` | `true` | require the response to carry a valid signature from the configured service certificate |
+| `adapters[].config.wsse.signature.response_cert_env` | required when verification is enabled | env var containing the service response-certificate file path |
+| `adapters[].config.wsse.signature.timestamp_ttl_seconds` | `300` | lifetime of the signed `wsu:Timestamp`; must be positive |
 | `adapters[].config.allow_write_operations` | `false` | expose write-like operations |
 | `adapters[].config.include_operations` | all | allowlist of operation names |
 | `adapters[].config.exclude_operations` | `[]` | denylist of operation names |

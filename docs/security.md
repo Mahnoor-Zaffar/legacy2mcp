@@ -327,10 +327,30 @@ load -- only what's in the page's static HTML.
    field. `digest: false` sends PasswordText inside the TLS-protected SOAP
    envelope; `digest: true` sends Zeep's digest, nonce, and timestamp. Neither
    mode signs or encrypts the SOAP body. Confidentiality comes from TLS.
-8. **XML Signature is not in this first slice.** The adapter does not yet
-   sign outgoing SOAP messages or verify a WS-Security signature on a
-   response. Only the HTTPS server certificate is verified. Signature and
-   response-signature modes are deferred to the follow-up `xmlsec` PR.
+8. **XML Signature uses separate client and service certificates.** The
+   adapter signs the outgoing Body and a fresh Timestamp with the client key
+   and RSA-SHA256/SHA-256. When response verification is enabled, the service
+   certificate in `response_cert_env` is required and is the only trust anchor
+   for the response signature. A response signed with the client key is
+   rejected. Verification requires the signature to cover the exact unique
+   SOAP Body consumed by Zeep and permits only RSA-SHA256, SHA-256 digests,
+   and exclusive canonicalization. This is direct certificate pinning, not
+   X.509 chain or revocation validation, and Zeep does not enforce response
+   Timestamp freshness. The UsernameToken is not signed in this slice.
+9. **Response verification fails closed by default.** Unsigned, changed, or
+   incorrectly signed responses raise a clean adapter error. A service that
+   never signs responses needs the explicit
+   `verify_response_signature: false` compatibility setting; those responses
+   are then not authenticated by WS-Security. Empty HTTP 201/202 responses are
+   also rejected while verification is enabled because they carry no
+   signature.
+10. **Signature is not encryption.** Signing authenticates the selected XML
+    elements but does not hide the request or response. TLS still supplies
+    confidentiality and verifies the HTTPS server identity. PasswordText is
+    rejected for plain-HTTP WSDL and service URLs, including redirects that
+    would downgrade HTTPS to HTTP. Non-SOAP WSDL bindings are hidden whenever
+    WS-Security is configured because Zeep does not run WS-Security hooks for
+    its HTTP bindings.
 
 ## The HTTP transport
 
@@ -403,9 +423,9 @@ allow/deny glob patterns, for every caller or per role (see
   consequences -- don't rely on the heuristic alone.
 - **No rate limiting.** A misbehaving or malicious caller can call a
   tool as fast as the underlying SOAP service allows.
-- **No WS-Security XML Signature yet.** UsernameToken and mutual TLS are
-  supported, but SOAP bodies are not signed or encrypted and response XML
-  signatures are not verified. This is the planned second slice of #127.
+- **No XML encryption.** WS-Security Signature authenticates the Body and
+  Timestamp, but it does not encrypt either message. The UsernameToken itself
+  is not included in the signed references in this slice.
 - **No encryption at rest for the audit log.** It's a plain JSONL
   file; arguments (which may include business data) are logged as-is.
   Point `security.audit.path` somewhere with appropriate file
