@@ -103,7 +103,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   reads its procedures and functions. The driver is PyMySQL, installed with
   `pip install "legacy2mcp[db-mysql]"`, and the DSN is a
   `mysql://user:password@host:3306/database` URL (`ssl_ca`, `ssl_cert`,
-  `ssl_key` and `ssl_verify_identity` in its query string). Unless
+  `ssl_key` and `ssl_verify_identity` in its query string; with `ssl_ca` the
+  server's certificate and host name are both checked unless
+  `ssl_verify_identity=false`, and the other three options are refused without
+  `ssl_ca`). Unless
   `allow_write_operations: true`, the session is set `READ ONLY`, so the
   server refuses a statement that would change anything.
   A repo scan also recognises MySQL now: a `pymysql`, `MySQLdb` or

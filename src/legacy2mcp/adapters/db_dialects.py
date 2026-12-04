@@ -673,7 +673,9 @@ def _mysql_connect_args(dsn: str) -> dict[str, Any]:
     """PyMySQL takes keyword arguments, not a connection string, so the
     DSN is a URL: `mysql://user:password@host:port/database?ssl_ca=...`
     (`mariadb://` works too). With ssl_ca the server's certificate must
-    chain to that CA; ssl_verify_identity=true checks its host name too. User, password and database are
+    chain to that CA and its host name must match (ssl_verify_identity=false
+    opts out of the name check). ssl_cert, ssl_key and ssl_verify_identity
+    need ssl_ca. User, password and database are
     percent-decoded. Error messages never quote the DSN: it holds the
     password."""
     from urllib.parse import parse_qsl, unquote, urlsplit
@@ -703,10 +705,17 @@ def _mysql_connect_args(dsn: str) -> dict[str, Any]:
             kwargs[key] = value.lower() == "true"
         else:
             kwargs[key] = value
-    if kwargs.get("ssl_ca"):
-        # PyMySQL encrypts with ssl_ca alone but doesn't check the server's
-        # certificate against it unless asked to.
+    if not kwargs.get("ssl_ca"):
+        # Without a CA PyMySQL turns both certificate checks off, so these
+        # options would look like protection while checking nothing.
+        for key in ("ssl_cert", "ssl_key", "ssl_verify_identity"):
+            if key in kwargs:
+                raise ValueError(f"{key} in the MySQL DSN needs ssl_ca as well; without a CA nothing is verified.")
+    else:
+        # PyMySQL doesn't check the server's certificate or host name
+        # unless asked to; check both unless the DSN opts out of the name.
         kwargs["ssl_verify_cert"] = True
+        kwargs.setdefault("ssl_verify_identity", True)
     return kwargs
 
 

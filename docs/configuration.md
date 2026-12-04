@@ -120,9 +120,11 @@ is an error rather than a new empty database. SQLite has no stored procedures, s
 `dialect: mysql` covers MySQL and MariaDB, through PyMySQL (`pip install
 "legacy2mcp[db-mysql]"`). The DSN is a URL, `mysql://user:password@host:3306/database`,
 with user, password and database percent-encoded where needed. Its query string takes
-`ssl_ca`, `ssl_cert` and `ssl_key` (file paths) and `ssl_verify_identity=true`; with
-`ssl_ca` the server's certificate must chain to that CA, and `ssl_verify_identity` checks
-its host name as well. Any other option is an error. A table's `schema` is a database
+`ssl_ca`, `ssl_cert` and `ssl_key` (file paths) and `ssl_verify_identity`; with
+`ssl_ca` the server's certificate must chain to that CA and its host name must match;
+`ssl_verify_identity=false` opts out of the name check (for example when connecting by IP).
+`ssl_cert`, `ssl_key` and `ssl_verify_identity` without `ssl_ca` are refused, because
+PyMySQL would verify nothing. Any other option is an error. A table's `schema` is a database
 name, and defaults to the DSN's database. Unless `allow_write_operations: true`, the
 session is set `READ ONLY` when it opens, so the server itself refuses any statement that
 would change data or schema. `discover --stored-procs` reads MySQL's procedures and

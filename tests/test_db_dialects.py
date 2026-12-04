@@ -322,14 +322,16 @@ def test_mysql_connect_passes_tls_options_and_checks_the_certificate_against_ssl
     dialect = MySqlDialect()
     dialect.connect("mysql://app:pw@db/legacy?ssl_ca=/etc/ca.pem&ssl_cert=/c.pem&ssl_key=/k.pem", 5)
     dialect.connect("mysql://app:pw@db/legacy?ssl_ca=/etc/ca.pem&ssl_verify_identity=true", 5)
-    dialect.connect("mysql://app:pw@db/legacy?ssl_cert=/c.pem&ssl_key=/k.pem", 5)
+    dialect.connect("mysql://app:pw@db/legacy?ssl_ca=/etc/ca.pem&ssl_verify_identity=false", 5)
 
-    with_ca, with_identity, without_ca = fake_pymysql.calls
+    with_ca, with_identity, opted_out = fake_pymysql.calls
     assert (with_ca["ssl_ca"], with_ca["ssl_cert"], with_ca["ssl_key"]) == ("/etc/ca.pem", "/c.pem", "/k.pem")
     # PyMySQL only encrypts with ssl_ca unless told to verify as well
     assert with_ca["ssl_verify_cert"] is True
+    assert with_ca["ssl_verify_identity"] is True
     assert with_identity["ssl_verify_identity"] is True
-    assert "ssl_verify_cert" not in without_ca
+    assert opted_out["ssl_verify_identity"] is False
+    assert opted_out["ssl_verify_cert"] is True
 
 
 @pytest.mark.parametrize(
@@ -340,6 +342,8 @@ def test_mysql_connect_passes_tls_options_and_checks_the_certificate_against_ssl
         ("mysql://app:s3cret@db:port/legacy", "port"),
         ("mysql://app:s3cret@db/legacy?ssl=true", "Unknown option 'ssl'"),
         ("mysql://app:s3cret@db/legacy?ssl_verify_identity=yes", "true or false"),
+        ("mysql://app:s3cret@db/legacy?ssl_verify_identity=true", "needs ssl_ca"),
+        ("mysql://app:s3cret@db/legacy?ssl_cert=/c.pem&ssl_key=/k.pem", "needs ssl_ca"),
     ],
 )
 def test_mysql_rejects_a_bad_dsn_without_quoting_it(fake_pymysql, dsn, message):
