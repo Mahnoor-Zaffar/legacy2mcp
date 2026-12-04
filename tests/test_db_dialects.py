@@ -8,9 +8,17 @@ that just records what it was called with.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from legacy2mcp.adapters.db_dialects import OracleDialect, PostgresDialect, SqlServerDialect
+from legacy2mcp.adapters.db_dialects import (
+    MySqlDialect,
+    OracleDialect,
+    PostgresDialect,
+    SqlServerDialect,
+    build_dialect,
+)
 
 
 class FakeProcCursor:
@@ -181,3 +189,184 @@ def test_oracle_lists_its_own_tables_or_another_owners():
     sql, params = conn.cur.calls[1]
     assert "FROM all_tables WHERE owner = :owner" in sql
     assert params == {"owner": "SALES"}
+
+
+def test_mysql_translates_named_to_pyformat_and_keeps_a_literal_percent():
+    conn = FakeConnection()
+    rows = MySqlDialect().execute_named(
+        conn, "SELECT id, status FROM orders WHERE status = :status AND note LIKE 'rush%'", {"status": "open"}
+    )
+
+    sql, params = conn.cur.calls[0]
+    # PyMySQL fills placeholders in with `%`, which turns `%%` back into `%`
+    assert sql == "SELECT id, status FROM orders WHERE status = %(status)s AND note LIKE 'rush%%'"
+    assert params == {"status": "open"}
+    assert rows == [{"id": 1, "status": "open"}]
+
+
+def test_mysql_quotes_identifiers_with_backticks():
+    dialect = MySqlDialect()
+    assert dialect.quote_ident("order `items`") == "`order ``items```"
+    assert dialect.qualify("orders", "sales") == "`sales`.`orders`"
+    assert dialect.qualify("orders", None) == "`orders`"
+
+
+def test_mysql_lists_base_tables_of_the_dsn_database_by_default():
+    conn = FakeProcConnection([("customers",), ("orders",)])
+
+    assert MySqlDialect().list_tables(conn, None) == ["customers", "orders"]
+    sql, params = conn.cur.calls[0]
+    assert "information_schema.tables" in sql and "COALESCE(%(schema)s, DATABASE())" in sql
+    assert "'BASE TABLE', 'SYSTEM VERSIONED'" in sql
+    assert params == {"schema": None}
+    MySqlDialect().list_tables(conn, "sales")
+    assert conn.cur.calls[1][1] == {"schema": "sales"}
+
+
+def test_mysql_maps_mysql_and_mariadb_catalog_rows_to_column_info():
+    rows = [
+        ("id", "int", "NO", None, "auto_increment"),
+        ("status", "varchar", "NO", "open", ""),  # MySQL: string default unquoted
+        ("kind", "varchar", "NO", "'retail'", ""),  # MariaDB: quoted
+        ("total", "decimal", "NO", None, ""),
+        ("note", "text", "YES", None, ""),  # MySQL: no default
+        ("memo", "text", "YES", "NULL", ""),  # MariaDB: no default
+        ("doubled", "decimal", "NO", None, "VIRTUAL GENERATED"),
+        ("kept", "decimal", "YES", "NULL", "STORED GENERATED"),
+        ("created", "datetime", "YES", "CURRENT_TIMESTAMP", "DEFAULT_GENERATED"),
+    ]
+    conn = FakeProcConnection(rows)
+
+    columns = MySqlDialect().introspect_columns(conn, "orders", None)
+
+    sql, params = conn.cur.calls[0]
+    assert "information_schema.columns" in sql
+    assert params == {"schema": None, "table": "orders"}
+    assert [(c.name, c.sql_type, c.nullable, c.has_default) for c in columns] == [
+        ("id", "int", False, True),
+        ("status", "varchar", False, True),
+        ("kind", "varchar", False, True),
+        ("total", "decimal", False, False),
+        ("note", "text", True, False),
+        ("memo", "text", True, False),
+        ("doubled", "decimal", False, True),
+        ("kept", "decimal", True, True),
+        ("created", "datetime", True, True),
+    ]
+
+
+def test_mysql_groups_procedure_rows_and_skips_a_functions_return_value():
+    rows = [
+        ("apply_discount", "PROCEDURE", "p_order_id", "int", "IN"),
+        ("apply_discount", "PROCEDURE", "p_new_total", "decimal", "OUT"),
+        ("order_total", "FUNCTION", None, "decimal", None),  # the return value
+        ("order_total", "FUNCTION", "p_order_id", "int", "IN"),
+        ("ping", "PROCEDURE", None, None, None),  # no parameters at all
+    ]
+    conn = FakeProcConnection(rows)
+
+    procs = {p.name: p for p in MySqlDialect().introspect_stored_procedures(conn, "sales")}
+
+    sql, params = conn.cur.calls[0]
+    assert "information_schema.routines" in sql and "information_schema.parameters" in sql
+    assert params == {"schema": "sales"}
+    assert procs["apply_discount"].kind == "procedure"
+    assert [(p.name, p.mode) for p in procs["apply_discount"].params] == [("p_order_id", "IN"), ("p_new_total", "OUT")]
+    assert procs["order_total"].kind == "function"
+    assert [p.name for p in procs["order_total"].params] == ["p_order_id"]
+    assert procs["ping"].params == []
+
+
+class FakePyMySQL:
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def connect(self, **kwargs):
+        self.calls.append(kwargs)
+        return object()
+
+
+@pytest.fixture()
+def fake_pymysql(monkeypatch):
+    module = FakePyMySQL()
+    monkeypatch.setitem(sys.modules, "pymysql", module)
+    return module
+
+
+def test_mysql_connect_reads_the_dsn_url_and_opens_a_read_only_session(fake_pymysql):
+    MySqlDialect().connect("mysql://app%40corp:p%40ss%2Fw%3Ard@db.internal:3307/legacy%20db", 7.5)
+
+    assert fake_pymysql.calls == [
+        {
+            "host": "db.internal",
+            "port": 3307,
+            "user": "app@corp",
+            "password": "p@ss/w:rd",
+            "database": "legacy db",
+            "init_command": "SET SESSION TRANSACTION READ ONLY",
+            "autocommit": True,
+            "connect_timeout": 7.5,
+        }
+    ]
+
+
+def test_mysql_connect_leaves_the_session_writable_only_when_writes_are_allowed(fake_pymysql):
+    build_dialect("mysql", allow_writes=True).connect("mariadb://app@db/legacy", 5)
+
+    [kwargs] = fake_pymysql.calls
+    assert "init_command" not in kwargs
+    assert (kwargs["host"], kwargs["port"], kwargs["password"]) == ("db", 3306, "")
+
+
+def test_mysql_connect_passes_tls_options_and_checks_the_certificate_against_ssl_ca(fake_pymysql):
+    dialect = MySqlDialect()
+    dialect.connect("mysql://app:pw@db/legacy?ssl_ca=/etc/ca.pem&ssl_cert=/c.pem&ssl_key=/k.pem", 5)
+    dialect.connect("mysql://app:pw@db/legacy?ssl_ca=/etc/ca.pem&ssl_verify_identity=true", 5)
+    dialect.connect("mysql://app:pw@db/legacy?ssl_ca=/etc/ca.pem&ssl_verify_identity=false", 5)
+
+    with_ca, with_identity, opted_out = fake_pymysql.calls
+    assert (with_ca["ssl_ca"], with_ca["ssl_cert"], with_ca["ssl_key"]) == ("/etc/ca.pem", "/c.pem", "/k.pem")
+    # PyMySQL only encrypts with ssl_ca unless told to verify as well
+    assert with_ca["ssl_verify_cert"] is True
+    assert with_ca["ssl_verify_identity"] is True
+    assert with_identity["ssl_verify_identity"] is True
+    assert opted_out["ssl_verify_identity"] is False
+    assert opted_out["ssl_verify_cert"] is True
+
+
+@pytest.mark.parametrize(
+    "dsn, message",
+    [
+        ("postgresql://app:s3cret@db/legacy", "mysql://"),
+        ("app:s3cret@db/legacy", "mysql://"),
+        ("mysql://app:s3cret@db:port/legacy", "port"),
+        ("mysql://app:s3cret@db/legacy?ssl=true", "Unknown option 'ssl'"),
+        ("mysql://app:s3cret@db/legacy?ssl_verify_identity=yes", "true or false"),
+        ("mysql://app:s3cret@db/legacy?ssl_verify_identity=true", "needs ssl_ca"),
+        ("mysql://app:s3cret@db/legacy?ssl_cert=/c.pem&ssl_key=/k.pem", "needs ssl_ca"),
+    ],
+)
+def test_mysql_rejects_a_bad_dsn_without_quoting_it(fake_pymysql, dsn, message):
+    with pytest.raises(ValueError, match=message) as excinfo:
+        MySqlDialect().connect(dsn, 5)
+
+    assert "s3cret" not in str(excinfo.value)
+    assert fake_pymysql.calls == []
+
+
+def test_mysql_imports_pymysql_only_on_connect(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pymysql", None)
+
+    dialect = build_dialect("mysql")
+    assert isinstance(dialect, MySqlDialect)
+    with pytest.raises(ImportError):
+        dialect.connect("mysql://app:pw@db/legacy", 5)
+
+
+def test_procedures_are_rejected_for_mysql_until_calling_them_is_implemented():
+    from legacy2mcp.config import DbAdapterSettings
+
+    with pytest.raises(ValueError, match="only supported for dialect 'postgres'"):
+        DbAdapterSettings.model_validate(
+            {"dialect": "mysql", "dsn_env": "LEGACY_DB_DSN", "procedures": [{"name": "close_order"}]}
+        )

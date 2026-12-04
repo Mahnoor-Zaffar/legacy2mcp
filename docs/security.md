@@ -43,6 +43,16 @@ this.
    would change the file, so a named query that writes without being
    marked `write: true` fails instead of running. The file is never
    created: a path that doesn't exist is an error.
+8. **A MySQL/MariaDB session is read-only unless
+   `allow_write_operations: true`.** It is set `READ ONLY` when it
+   opens, so the server refuses writes, DDL and temporary tables alike,
+   and a named query that writes without being marked `write: true`
+   fails instead of running. That is a session setting, so SQL that
+   switches it back would get past it: the guard is against a
+   mislabelled query, and the SQL itself stays yours to review. PyMySQL
+   sends one statement per call, so a query can't chain a second one
+   with `;`. Each statement commits on its own, so a failed one never
+   holds locks on the cached connection.
 
 What it does *not* do yet: no column-level data masking (if a column
 is allowlisted, its values are returned as-is), no query timeout

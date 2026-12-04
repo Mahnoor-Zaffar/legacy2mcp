@@ -1,15 +1,16 @@
 # ---------------------------------------------------------------------------
 # Production-shaped template: exposing a legacy database to an AI agent
-# as an MCP server. Dialect can be "postgres", "mssql", "oracle", or
-# "sqlite" -- the adapter and safety model are the same across all four;
-# only the driver and a couple of SQL dialect details differ under the hood.
+# as an MCP server. Dialect can be "postgres", "mssql", "oracle",
+# "sqlite", or "mysql" (MySQL and MariaDB) -- the adapter and safety model
+# are the same across all five; only the driver and a couple of SQL
+# dialect details differ under the hood.
 #
 # No arbitrary SQL from the LLM, ever: it can only call select_<table> /
 # insert_<table> for tables explicitly listed below, or a query_<name>
 # tool whose SQL you write here -- the LLM only ever supplies the
 # placeholder values a query's `params` declare, never SQL text.
 #
-#     pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle; sqlite needs no extra
+#     pip install "legacy2mcp[db-postgres]"   # or db-mssql / db-oracle / db-mysql; sqlite needs no extra
 #     export ORDERS_DB_DSN=...
 #     legacy2mcp inspect --config config.yaml   # dry-run: list the tools
 #     legacy2mcp run     --config config.yaml   # start the MCP server
@@ -24,7 +25,7 @@ adapters:
     type: db
     enabled: true
     config:
-      dialect: postgres  # postgres | mssql | oracle | sqlite
+      dialect: postgres  # postgres | mssql | oracle | sqlite | mysql
 
       # Connection string / DSN, read from this environment variable at
       # startup -- never put it in this file.
@@ -32,6 +33,8 @@ adapters:
       #   mssql:    an ODBC connection string (pyodbc)
       #   oracle:   an oracledb-style DSN ("user/pass@host:port/service")
       #   sqlite:   the path to the database file ("/var/lib/app/legacy.db")
+      #   mysql:    "mysql://user:pass@host:3306/dbname" (add ?ssl_ca=/path/ca.pem
+      #             to verify the server's certificate)
       dsn_env: "ORDERS_DB_DSN"
 
       # Safe by default: insert_<table> and any query below marked

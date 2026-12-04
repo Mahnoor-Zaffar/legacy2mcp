@@ -1,8 +1,8 @@
 """
 Per-database dialect plumbing for the DB adapter.
 
-Three things differ across Postgres / SQL Server / Oracle / SQLite and
-are isolated here so db_adapter.py stays dialect-agnostic:
+Three things differ across Postgres / SQL Server / Oracle / SQLite /
+MySQL and are isolated here so db_adapter.py stays dialect-agnostic:
   1. Connecting (driver-specific; imported lazily so installing
      legacy2mcp doesn't require any of the DB-API drivers).
   2. Introspecting a schema's tables and a table's columns (different
@@ -10,9 +10,9 @@ are isolated here so db_adapter.py stays dialect-agnostic:
   3. Executing SQL written with our own dialect-neutral `:name`
      placeholder convention and a dict of params -- each dialect
      translates that to whatever its driver actually accepts
-     (psycopg: %(name)s with a dict; oracledb and sqlite3: :name with
-     a dict natively; pyodbc: positional `?` with an ordered list,
-     since ODBC has no named-parameter support).
+     (psycopg and PyMySQL: %(name)s with a dict; oracledb and sqlite3:
+     :name with a dict natively; pyodbc: positional `?` with an ordered
+     list, since ODBC has no named-parameter support).
 
 db_adapter.py builds all SQL (SELECT/INSERT for allowlisted tables,
 plus the config-supplied named queries) using only `:name` tokens, so
@@ -84,8 +84,8 @@ class DbDialect(ABC):
 
     def __init__(self, allow_writes: bool = False):
         # The adapter's allow_write_operations, for a dialect that can open
-        # its database read-only (SQLite). The server-backed dialects have no
-        # such switch at connect time and don't read it.
+        # its database read-only (SQLite's file, MySQL's session). The other
+        # dialects have no such switch at connect time and don't read it.
         self.allow_writes = allow_writes
 
     @abstractmethod
@@ -573,6 +573,152 @@ class SqliteDialect(DbDialect):
         return rows
 
 
+class MySqlDialect(DbDialect):
+    """MySQL or MariaDB through PyMySQL. The DSN is a URL,
+    `mysql://user:password@host:3306/database`, and "schema" means a
+    database here: left out, it is the one the DSN names.
+
+    Unless the adapter allows writes, the session is set READ ONLY when it
+    opens, so the server itself refuses anything that would change data or
+    schema -- a named query that writes without being marked `write: true`
+    included. Each statement commits on its own (autocommit), so a failed
+    one releases its locks straight away instead of holding them for as
+    long as the adapter caches the connection."""
+
+    name = "mysql"
+
+    def connect(self, dsn: str, timeout_seconds: float) -> Any:
+        import pymysql
+
+        kwargs = _mysql_connect_args(dsn)
+        if not self.allow_writes:
+            kwargs["init_command"] = "SET SESSION TRANSACTION READ ONLY"
+        return pymysql.connect(**kwargs, autocommit=True, connect_timeout=timeout_seconds)
+
+    def list_tables(self, conn: Any, db_schema: str | None) -> list[str]:
+        # MariaDB reports a system-versioned table as 'SYSTEM VERSIONED'
+        # rather than 'BASE TABLE'; it is still an ordinary table to read.
+        sql = (
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = COALESCE(%(schema)s, DATABASE()) "
+            "AND table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') "
+            "ORDER BY table_name"
+        )
+        with conn.cursor() as cur:
+            cur.execute(sql, {"schema": db_schema})
+            return [r[0] for r in cur.fetchall()]
+
+    def introspect_columns(self, conn: Any, table: str, db_schema: str | None) -> list[ColumnInfo]:
+        # A generated column is filled in by the server, like SQLite's, so
+        # it counts as having a default, and so does AUTO_INCREMENT (as a
+        # Postgres serial does, through its nextval() default). MariaDB
+        # reports "no default" on a nullable column as the text NULL (and
+        # quotes real string defaults), where MySQL has SQL NULL.
+        sql = (
+            "SELECT column_name, data_type, is_nullable, column_default, extra "
+            "FROM information_schema.columns "
+            "WHERE table_schema = COALESCE(%(schema)s, DATABASE()) AND table_name = %(table)s "
+            "ORDER BY ordinal_position"
+        )
+        with conn.cursor() as cur:
+            cur.execute(sql, {"schema": db_schema, "table": table})
+            rows = cur.fetchall()
+        columns = []
+        for name, data_type, is_nullable, default, extra in rows:
+            nullable = is_nullable == "YES"
+            extra = (extra or "").lower()
+            has_default = (
+                (default is not None and not (nullable and default == "NULL"))
+                or "auto_increment" in extra
+                or " generated" in extra
+            )
+            columns.append(ColumnInfo(name=name, sql_type=data_type, nullable=nullable, has_default=has_default))
+        return columns
+
+    def introspect_stored_procedures(self, conn: Any, db_schema: str | None) -> list[ProcedureInfo]:
+        # A function's return value is a parameter row with no name
+        # (ordinal 0); _group_procedure_rows leaves it out.
+        sql = (
+            "SELECT r.routine_name, r.routine_type, p.parameter_name, p.data_type, p.parameter_mode "
+            "FROM information_schema.routines r "
+            "LEFT JOIN information_schema.parameters p "
+            "  ON r.specific_name = p.specific_name AND r.routine_schema = p.specific_schema "
+            "WHERE r.routine_schema = COALESCE(%(schema)s, DATABASE()) "
+            "  AND r.routine_type IN ('PROCEDURE', 'FUNCTION') "
+            "ORDER BY r.routine_name, p.ordinal_position"
+        )
+        with conn.cursor() as cur:
+            cur.execute(sql, {"schema": db_schema})
+            rows = cur.fetchall()
+        return self._group_procedure_rows(rows, kind_of=lambda t: "function" if t == "FUNCTION" else "procedure")
+
+    def execute_named(self, conn: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # PyMySQL fills placeholders in with Python's % operator, so a
+        # literal `%` (a LIKE pattern) is doubled first.
+        translated = _PARAM_TOKEN.sub(lambda m: f"%({m.group(1)})s", sql.replace("%", "%%"))
+        with conn.cursor() as cur:
+            cur.execute(translated, params)
+            return self._rows_from_cursor(cur)
+
+    def quote_ident(self, identifier: str) -> str:
+        return "`" + identifier.replace("`", "``") + "`"
+
+
+# The DSN's query string may set these, and nothing else: a typo is an
+# error instead of a silently unverified connection.
+_MYSQL_DSN_OPTIONS = ("ssl_ca", "ssl_cert", "ssl_key", "ssl_verify_identity")
+
+
+def _mysql_connect_args(dsn: str) -> dict[str, Any]:
+    """PyMySQL takes keyword arguments, not a connection string, so the
+    DSN is a URL: `mysql://user:password@host:port/database?ssl_ca=...`
+    (`mariadb://` works too). With ssl_ca the server's certificate must
+    chain to that CA and its host name must match (ssl_verify_identity=false
+    opts out of the name check). ssl_cert, ssl_key and ssl_verify_identity
+    need ssl_ca. User, password and database are
+    percent-decoded. Error messages never quote the DSN: it holds the
+    password."""
+    from urllib.parse import parse_qsl, unquote, urlsplit
+
+    url = urlsplit(dsn)
+    if url.scheme not in ("mysql", "mariadb"):
+        raise ValueError("A MySQL DSN is a URL starting with mysql:// (or mariadb://).")
+    try:
+        port = url.port or 3306
+    except ValueError:
+        raise ValueError("The MySQL DSN's port is not a number.") from None
+    kwargs: dict[str, Any] = {
+        "host": url.hostname or "localhost",
+        "port": port,
+        "user": unquote(url.username) if url.username else None,
+        "password": unquote(url.password) if url.password else "",
+        "database": unquote(url.path.lstrip("/")) or None,
+    }
+    for key, value in parse_qsl(url.query, keep_blank_values=True):
+        if key not in _MYSQL_DSN_OPTIONS:
+            raise ValueError(
+                f"Unknown option '{key}' in the MySQL DSN; it takes {', '.join(_MYSQL_DSN_OPTIONS)}."
+            )
+        if key == "ssl_verify_identity":
+            if value.lower() not in ("true", "false"):
+                raise ValueError("ssl_verify_identity in the MySQL DSN is true or false.")
+            kwargs[key] = value.lower() == "true"
+        else:
+            kwargs[key] = value
+    if not kwargs.get("ssl_ca"):
+        # Without a CA PyMySQL turns both certificate checks off, so these
+        # options would look like protection while checking nothing.
+        for key in ("ssl_cert", "ssl_key", "ssl_verify_identity"):
+            if key in kwargs:
+                raise ValueError(f"{key} in the MySQL DSN needs ssl_ca as well; without a CA nothing is verified.")
+    else:
+        # PyMySQL doesn't check the server's certificate or host name
+        # unless asked to; check both unless the DSN opts out of the name.
+        kwargs["ssl_verify_cert"] = True
+        kwargs.setdefault("ssl_verify_identity", True)
+    return kwargs
+
+
 def _pg_escape_percent(text: str) -> str:
     return text.replace("%", "%%")
 
@@ -610,6 +756,7 @@ _DIALECTS: dict[str, type[DbDialect]] = {
     "mssql": SqlServerDialect,
     "oracle": OracleDialect,
     "sqlite": SqliteDialect,
+    "mysql": MySqlDialect,
 }
 
 
