@@ -24,15 +24,19 @@ Safety defaults:
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import threading
 import time
+from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 import zeep
 from zeep.exceptions import Fault, TransportError
 from zeep.helpers import serialize_object
 from zeep.transports import Transport
+from zeep.wsdl.bindings.soap import SoapBinding
 
 from legacy2mcp.adapters.base import AdapterError, BaseAdapter, ToolDefinition
 from legacy2mcp.config import BasicAuthConfig, OAuth2AuthConfig, SoapAdapterSettings
@@ -40,6 +44,15 @@ from legacy2mcp.discovery.heuristics import looks_like_write as _looks_like_writ
 from legacy2mcp.schema.xsd_to_jsonschema import operation_input_schema, operation_output_schema
 
 logger = logging.getLogger("legacy2mcp.soap")
+
+
+class _OrderedWssePlugins(list[Any]):
+    """Keep Zeep plugin order and support its single-object response hook."""
+
+    def verify(self, envelope: Any) -> Any:
+        for plugin in self:
+            plugin.verify(envelope)
+        return envelope
 
 
 class OAuth2BearerAuth:
@@ -128,7 +141,24 @@ class SoapAdapter(BaseAdapter):
 
         import requests
 
-        session = requests.Session()
+        self._validate_password_text_wsdl_url()
+        if self._uses_password_text():
+
+            class PasswordTextSafeSession(requests.Session):
+                def get_redirect_target(self, response: Any) -> str | None:
+                    target = super().get_redirect_target(response)
+                    if target:
+                        destination = urljoin(response.url, target)
+                        if urlparse(destination).scheme.lower() == "http":
+                            raise AdapterError(
+                                "SOAP WS-Security PasswordText refuses an HTTPS-to-HTTP "
+                                "redirect."
+                            )
+                    return target
+
+            session = PasswordTextSafeSession()
+        else:
+            session = requests.Session()
         try:
             if isinstance(self.settings.auth, BasicAuthConfig):
                 from requests.auth import HTTPBasicAuth
@@ -144,11 +174,27 @@ class SoapAdapter(BaseAdapter):
                 session.cert, session.verify = self.settings.tls.resolve()
 
             transport = Transport(session=session, timeout=self.settings.timeout_seconds)
+            if self._verifies_response_signatures():
+                original_post_xml = transport.post_xml
+
+                def post_xml_with_signed_response_required(
+                    address: str, envelope: Any, headers: Any
+                ) -> Any:
+                    response = original_post_xml(address, envelope, headers)
+                    if response.status_code in (201, 202) and not response.content:
+                        raise AdapterError(
+                            "SOAP response signature verification requires a signed "
+                            "response body; the service returned an empty response."
+                        )
+                    return response
+
+                transport.post_xml = post_xml_with_signed_response_required
             client = zeep.Client(
                 self.settings.wsdl_url,
                 transport=transport,
                 wsse=self._build_wsse(),
             )
+            self._validate_password_text_service_urls(client)
         except Exception:
             session.close()
             self._oauth_auth = None
@@ -159,44 +205,282 @@ class SoapAdapter(BaseAdapter):
         return self._client
 
     def _build_wsse(self) -> Any | None:
+        plugins: list[Any] = []
         token = self.settings.wsse.username_token
-        if token is None:
+        if token is not None:
+            from zeep.wsse.username import UsernameToken
+
+            plugins.append(
+                UsernameToken(
+                    token.username,
+                    token.resolve_password(),
+                    use_digest=token.digest,
+                )
+            )
+
+        signature = self.settings.wsse.signature
+        if signature is not None:
+            plugins.append(self._build_signature())
+
+        if not plugins:
             return None
+        if len(plugins) == 1:
+            return plugins[0]
+        return _OrderedWssePlugins(plugins)
 
-        from zeep.wsse.username import UsernameToken
+    def _build_signature(self) -> Any:
+        settings = self.settings.wsse.signature
+        if settings is None:  # pragma: no cover - guarded by caller
+            raise AdapterError("SOAP WS-Security Signature is not configured.")
 
-        return UsernameToken(
-            token.username,
-            token.resolve_password(),
-            use_digest=token.digest,
-        )
+        try:
+            import xmlsec
+            from zeep import ns
+            from zeep.utils import detect_soap_env
+            from zeep.wsse import utils
+            from zeep.wsse.signature import (
+                Signature,
+                _make_verify_key,
+                _verify_envelope_with_key,
+            )
+        except ImportError as exc:
+            raise AdapterError(
+                "SOAP WS-Security Signature requires the optional 'wsse' extra and "
+                "its native xmlsec libraries. Install legacy2mcp[wsse]; see "
+                "docs/configuration.md for platform requirements."
+            ) from exc
+
+        key_path, cert_path, key_password, response_cert_path = settings.resolve()
+        response_cert_data: bytes | None = None
+        if response_cert_path is not None:
+            try:
+                response_cert_data = Path(response_cert_path).read_bytes()
+            except OSError as exc:  # file existence was checked during resolve()
+                raise AdapterError(
+                    "Could not read the SOAP WS-Security service response certificate."
+                ) from exc
+
+        verify_response = settings.verify_response_signature
+        timestamp_ttl = settings.timestamp_ttl_seconds
+
+        class ServiceVerifyingSignature(Signature):
+            def apply(self, envelope: Any, headers: Any) -> tuple[Any, Any]:
+                try:
+                    security = utils.get_security_header(envelope)
+                    timestamp = security.find(f"{{{ns.WSU}}}Timestamp")
+                    if timestamp is None:
+                        now = dt.datetime.now(dt.timezone.utc)
+                        timestamp = utils.WSU.Timestamp()
+                        timestamp.extend(
+                            [
+                                utils.WSU.Created(utils.get_timestamp(now)),
+                                utils.WSU.Expires(
+                                    utils.get_timestamp(
+                                        now + dt.timedelta(seconds=timestamp_ttl)
+                                    )
+                                ),
+                            ]
+                        )
+                        security.append(timestamp)
+                    return super().apply(envelope, headers)
+                except AdapterError:
+                    raise
+                except Exception as exc:
+                    raise AdapterError("Could not sign the SOAP request.") from exc
+
+            def verify(self, envelope: Any) -> Any:
+                if not verify_response:
+                    return envelope
+                if response_cert_data is None:  # pragma: no cover - model validation
+                    raise AdapterError(
+                        "SOAP response signature verification has no service certificate."
+                    )
+                try:
+                    soap_env = detect_soap_env(envelope)
+                    bodies = envelope.findall(f"{{{soap_env}}}Body")
+                    headers = envelope.findall(f"{{{soap_env}}}Header")
+                    if len(bodies) != 1 or len(headers) != 1:
+                        raise ValueError("SOAP response must have one Header and Body")
+                    body = bodies[0]
+                    security_headers = headers[0].findall(f"{{{ns.WSSE}}}Security")
+                    if len(security_headers) != 1:
+                        raise ValueError("SOAP response must have one Security header")
+                    signatures = security_headers[0].findall(f"{{{ns.DS}}}Signature")
+                    if len(signatures) != 1 or len(
+                        envelope.findall(f".//{{{ns.DS}}}Signature")
+                    ) != 1:
+                        raise ValueError("SOAP response must have one Security signature")
+                    signature = signatures[0]
+
+                    canonicalization_method = signature.find(
+                        f"./{{{ns.DS}}}SignedInfo/{{{ns.DS}}}CanonicalizationMethod"
+                    )
+                    if (
+                        canonicalization_method is None
+                        or canonicalization_method.get("Algorithm")
+                        != xmlsec.Transform.EXCL_C14N.href
+                    ):
+                        raise ValueError("unsupported response canonicalization")
+                    signature_method = signature.find(
+                        f"./{{{ns.DS}}}SignedInfo/{{{ns.DS}}}SignatureMethod"
+                    )
+                    if (
+                        signature_method is None
+                        or signature_method.get("Algorithm")
+                        != xmlsec.Transform.RSA_SHA256.href
+                    ):
+                        raise ValueError("unsupported response signature algorithm")
+
+                    references = signature.findall(
+                        f"./{{{ns.DS}}}SignedInfo/{{{ns.DS}}}Reference"
+                    )
+                    reference_uris = [reference.get("URI") for reference in references]
+                    if (
+                        not references
+                        or any(not uri or not uri.startswith("#") for uri in reference_uris)
+                        or len(reference_uris) != len(set(reference_uris))
+                    ):
+                        raise ValueError("invalid or duplicate signature references")
+
+                    for reference in references:
+                        reference_id = reference.get("URI")[1:]
+                        matching_references = envelope.xpath(
+                            "//*[@wsu:Id=$value]",
+                            namespaces={"wsu": ns.WSU},
+                            value=reference_id,
+                        )
+                        if len(matching_references) != 1:
+                            raise ValueError("signature reference ID is not unique")
+                        digest_method = reference.find(f"./{{{ns.DS}}}DigestMethod")
+                        if (
+                            digest_method is None
+                            or digest_method.get("Algorithm")
+                            != xmlsec.Transform.SHA256.href
+                        ):
+                            raise ValueError("unsupported response digest algorithm")
+                        transforms = reference.findall(
+                            f".//{{{ns.DS}}}Transform"
+                        )
+                        if (
+                            len(transforms) != 1
+                            or transforms[0].get("Algorithm")
+                            != xmlsec.Transform.EXCL_C14N.href
+                        ):
+                            raise ValueError("unsupported response reference transform")
+
+                    body_id = body.get(f"{{{ns.WSU}}}Id")
+                    if not body_id or f"#{body_id}" not in reference_uris:
+                        raise ValueError("response signature does not cover the SOAP Body")
+                    matching_ids = envelope.xpath(
+                        "//*[@wsu:Id=$value]",
+                        namespaces={"wsu": ns.WSU},
+                        value=body_id,
+                    )
+                    if len(matching_ids) != 1 or matching_ids[0] is not body:
+                        raise ValueError("SOAP Body signature reference is ambiguous")
+
+                    key = _make_verify_key(response_cert_data)
+                    _verify_envelope_with_key(envelope, key)
+                except Exception as exc:
+                    raise AdapterError("SOAP response signature verification failed.") from exc
+                return envelope
+
+        try:
+            return ServiceVerifyingSignature(
+                key_path,
+                cert_path,
+                password=key_password,
+                signature_method=xmlsec.Transform.RSA_SHA256,
+                digest_method=xmlsec.Transform.SHA256,
+            )
+        except ImportError as exc:
+            raise AdapterError(
+                "SOAP WS-Security Signature requires the optional 'wsse' extra and "
+                "its native xmlsec libraries. Install legacy2mcp[wsse]; see "
+                "docs/configuration.md for platform requirements."
+            ) from exc
+        except Exception as exc:
+            raise AdapterError("Could not load the SOAP WS-Security signing material.") from exc
+
+    def _uses_password_text(self) -> bool:
+        token = self.settings.wsse.username_token
+        return token is not None and not token.digest
+
+    def _uses_wsse(self) -> bool:
+        wsse = self.settings.wsse
+        return wsse.username_token is not None or wsse.signature is not None
+
+    def _verifies_response_signatures(self) -> bool:
+        signature = self.settings.wsse.signature
+        return signature is not None and signature.verify_response_signature
+
+    def _validate_password_text_wsdl_url(self) -> None:
+        if self._uses_password_text() and urlparse(self.settings.wsdl_url).scheme.lower() == "http":
+            raise AdapterError(
+                "SOAP WS-Security PasswordText requires an HTTPS or local WSDL."
+            )
+
+    def _validate_password_text_service_urls(self, client: zeep.Client) -> None:
+        if not self._uses_password_text():
+            return
+        wsdl = getattr(client, "wsdl", None)
+        if wsdl is None:  # test doubles may not build a full Zeep document
+            return
+        for service in wsdl.services.values():
+            for port in service.ports.values():
+                operations = getattr(getattr(port, "binding", None), "_operations", None)
+                if operations is not None and not any(
+                    self._operation_is_enabled(name) for name in operations
+                ):
+                    continue
+                address = port.binding_options.get("address", "")
+                if urlparse(address).scheme.lower() == "http":
+                    raise AdapterError(
+                        "SOAP WS-Security PasswordText requires HTTPS service addresses."
+                    )
 
     def _tool_name(self, operation_name: str) -> str:
         return f"{self.adapter_id}_{operation_name}"
+
+    def _operation_is_enabled(self, operation_name: str) -> bool:
+        include = self.settings.include_operations
+        if include and operation_name not in include:
+            return False
+        if operation_name in self.settings.exclude_operations:
+            return False
+        return not (
+            _looks_like_write(operation_name)
+            and not self.settings.allow_write_operations
+        )
 
     def discover_tools(self) -> list[ToolDefinition]:
         client = self._get_client()
         tools: list[ToolDefinition] = []
 
-        include = set(self.settings.include_operations) if self.settings.include_operations else None
-        exclude = set(self.settings.exclude_operations)
-
         for service_name, service in client.wsdl.services.items():
             for port_name, port in service.ports.items():
                 binding = port.binding
+                if self._uses_wsse() and not isinstance(binding, SoapBinding):
+                    logger.warning(
+                        "Skipping non-SOAP binding '%s' on service '%s': WS-Security "
+                        "plugins are configured but Zeep HTTP bindings bypass them.",
+                        port_name,
+                        service_name,
+                    )
+                    continue
                 operations = getattr(binding, "_operations", {})
                 for op_name, operation in operations.items():
-                    if include is not None and op_name not in include:
-                        continue
-                    if op_name in exclude:
-                        continue
-                    if _looks_like_write(op_name) and not self.settings.allow_write_operations:
-                        logger.info(
-                            "Skipping SOAP operation '%s' on adapter '%s': looks like a write "
-                            "operation and allow_write_operations is false.",
-                            op_name,
-                            self.adapter_id,
-                        )
+                    if not self._operation_is_enabled(op_name):
+                        if (
+                            _looks_like_write(op_name)
+                            and not self.settings.allow_write_operations
+                        ):
+                            logger.info(
+                                "Skipping SOAP operation '%s' on adapter '%s': looks like a "
+                                "write operation and allow_write_operations is false.",
+                                op_name,
+                                self.adapter_id,
+                            )
                         continue
 
                     tool_name = self._tool_name(op_name)
@@ -269,12 +553,15 @@ class SoapAdapter(BaseAdapter):
         if tool_name not in self._tool_index:
             raise AdapterError(f"Unknown tool '{tool_name}' for adapter '{self.adapter_id}'.")
 
-        _, _, op_name, single_output_field = self._tool_index[tool_name]
+        service_name, port_name, op_name, single_output_field = self._tool_index[tool_name]
         client = self._get_client()
+        service_proxy = (
+            client.bind(service_name, port_name) if self._uses_wsse() else client.service
+        )
 
         for attempt in (1, 2):
             try:
-                operation_callable = getattr(client.service, op_name)
+                operation_callable = getattr(service_proxy, op_name)
                 result = operation_callable(**arguments)
                 break
             except TransportError as exc:

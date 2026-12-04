@@ -70,3 +70,23 @@ jobs:
 
       - name: Browser smoke test of the analyze report
         run: pytest tests/smoke -v
+
+  wsse-signature:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install WS-Security Signature dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,wsse]"
+
+      - name: Run SOAP WS-Security tests
+        run: |
+          python -c "import xmlsec; print(xmlsec.__version__)"
+          pytest tests/test_soap_wsse_mtls.py tests/test_soap_wsse_signature.py -v
