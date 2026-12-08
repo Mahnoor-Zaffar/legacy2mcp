@@ -354,7 +354,8 @@ load -- only what's in the page's static HTML.
     with a 60 second clock skew allowance by default. Body-only signatures
     remain compatible; `require_response_timestamp: true` makes Timestamp
     presence mandatory when replay age enforcement is required for every
-    response.
+    response. If a Timestamp is present, it must be signed even when presence
+    is optional; an unsigned Timestamp next to a signed Body is rejected.
 11. **Signature is not encryption.** Signing authenticates the selected XML
     elements but does not hide the request or response. TLS still supplies
     confidentiality and verifies the HTTPS server identity. PasswordText is

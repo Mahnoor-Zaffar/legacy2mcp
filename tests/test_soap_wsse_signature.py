@@ -487,6 +487,28 @@ def test_response_timestamp_within_clock_skew_is_accepted(monkeypatch):
     assert verifier.verify(response) is response
 
 
+@pytest.mark.parametrize("fraction", ["", ".1", ".12", ".1234567", ".123456789"])
+def test_response_timestamp_accepts_common_fractional_precisions(monkeypatch, fraction):
+    pytest.importorskip("xmlsec")
+    _set_signature_env(monkeypatch)
+    verifier = SoapAdapter("secure", _settings())._build_wsse()
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    response = _timestamped_envelope(
+        now - dt.timedelta(minutes=1),
+        now + dt.timedelta(minutes=1),
+    )
+    timestamp = response.find(f".//{{{WSU}}}Timestamp")
+    timestamp.find(f"{{{WSU}}}Created").text = (
+        now - dt.timedelta(minutes=1)
+    ).strftime("%Y-%m-%dT%H:%M:%S") + fraction + "Z"
+    timestamp.find(f"{{{WSU}}}Expires").text = (
+        now + dt.timedelta(minutes=1)
+    ).strftime("%Y-%m-%dT%H:%M:%S") + fraction + "Z"
+    response = _apply(_response_signer(monkeypatch), response)
+
+    assert verifier.verify(response) is response
+
+
 def test_signed_response_without_timestamp_preserves_existing_behavior(monkeypatch):
     pytest.importorskip("xmlsec")
     _set_signature_env(monkeypatch)

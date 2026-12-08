@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   through environment variables, `xmlsec` is a lazy optional extra, and
   PasswordText now refuses plain-HTTP WSDL and service URLs. Signing material
   is validated before discovery, signed response Timestamps are checked for
-  freshness, and unsigned SOAP Faults are clearly reported as unauthenticated.
+  freshness across common fractional-second formats, and unsigned SOAP Faults
+  are clearly reported as unauthenticated. A present but unsigned Timestamp is
+  rejected even when Timestamp presence is optional.
 - **SOAP mutual TLS and WS-Security UsernameToken** (#127): the existing
   `soap` adapter can use environment-named client certificate, unencrypted
   private-key, and CA-bundle paths on the same Requests session that fetches

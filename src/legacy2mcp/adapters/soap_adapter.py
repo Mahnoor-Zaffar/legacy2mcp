@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -342,7 +343,14 @@ class SoapAdapter(BaseAdapter):
         def parse_timestamp(value: str | None) -> dt.datetime:
             if not value:
                 raise ValueError("response Timestamp value is missing")
-            normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+            normalized = re.sub(
+                r"\.(\d+)(?=Z$|[+-]\d{2}:\d{2}$)",
+                lambda match: "." + match.group(1)[:6].ljust(6, "0"),
+                value,
+            )
+            normalized = (
+                normalized[:-1] + "+00:00" if normalized.endswith("Z") else normalized
+            )
             parsed = dt.datetime.fromisoformat(normalized)
             if parsed.tzinfo is None:
                 raise ValueError("response Timestamp must include a timezone")

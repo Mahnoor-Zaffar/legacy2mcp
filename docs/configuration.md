@@ -126,7 +126,10 @@ are rejected. The default clock skew allowance is 60 seconds and can be
 changed with `response_timestamp_clock_skew_seconds`. Body-only signatures
 remain supported by default. Set `require_response_timestamp: true` to reject
 signed responses that omit a Timestamp and require replay age enforcement on
-every response.
+every response. A Timestamp that is present but unsigned is rejected even when
+`require_response_timestamp` is false. Timestamp fractions of any precision
+are accepted; values beyond microseconds are truncated for Python 3.10
+compatibility.
 
 An unsigned SOAP Fault cannot be authenticated, so it is still rejected. Its
 error is reported as an **unsigned SOAP Fault (unauthenticated)** with a
